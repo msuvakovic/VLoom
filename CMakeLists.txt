@@ -59,6 +59,7 @@ set(ASSIMP_BUILD_SAMPLES            OFF CACHE BOOL "" FORCE)
 set(ASSIMP_NO_EXPORT                ON  CACHE BOOL "" FORCE)
 set(ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT OFF CACHE BOOL "" FORCE)
 set(ASSIMP_BUILD_FBX_IMPORTER       ON  CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_OBJ_IMPORTER       ON  CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(assimp)
 
 # ── ImGui ─────────────────────────────────────────────────────────────────────

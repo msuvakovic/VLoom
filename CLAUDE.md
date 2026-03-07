@@ -20,10 +20,12 @@
     Texture.hpp       # Texture class: static load() via stb_image, isValid(), move-only RAII
     Camera.hpp        # Camera: azimuth/elevation, mouse look update(), lookDir(), resetMouse()
     RenderDevice.hpp  # RenderDevice: GL state manager; bindShader/bindTexture (cached), clear, draw
-    MeshCache.hpp     # MeshCache: loads each FBX once, returns stable const Mesh& (std::map)
+    MeshCache.hpp     # MeshCache: loads each mesh once (.fbx/.obj), returns stable const Mesh& (std::map)
     TextureCache.hpp  # TextureCache: loads each texture path once, returns stable const Texture& (std::map)
-    SceneObject.hpp   # SceneObject: meshPath, texPath + non-owning Mesh*/Texture* + TRS + transform; rebuildTransform(), worldAABB(), draw(RenderDevice&)
-    SceneEditor.hpp   # SceneEditor: draw(vector<SceneObject>&) renders Tab UI per object
+    SceneObject.hpp   # SceneObject: meshPath, texPath + non-owning Mesh*/Texture* + TRS + transform; rebuildTransform(), worldAABB()
+    SceneEditor.hpp   # SceneEditor: draw(vector<SceneObject>&, TextureCache&, exeDir) renders Tab UI per object; renderObj_() private method
+    Dialogs.hpp       # SaveDialog, LoadDialog, AddDialog, SpawnDialog — each owns state + open()/draw(); convention: draw() returns bool on confirm
+    SceneUI.hpp       # SceneUI: orchestrates FPS overlay + Scene window; owns editor_ + all dialogs + Clipboard; 160 lines
     SceneSerializer.hpp # SceneSerializer: save/load vector<SceneObject> to/from INI-style scene.txt
     stb_image.cpp     # STB_IMAGE_IMPLEMENTATION translation unit
   shaders/
@@ -51,7 +53,7 @@
   | GLFW | 3.4 | X11 only, Wayland off |
   | GLM | 1.0.1 | math |
   | GLAD | v0.1.36 | GL 3.3 core |
-  | Assimp | v5.3.1 | FBX importer only (`ASSIMP_BUILD_FBX_IMPORTER ON`) |
+  | Assimp | v5.3.1 | FBX + OBJ importers (`ASSIMP_BUILD_FBX_IMPORTER ON`, `ASSIMP_BUILD_OBJ_IMPORTER ON`) |
   | ImGui | v1.91.8 | FetchContent_Populate (no CMakeLists), sources added via target_sources |
   | stb | master | header-only, stb_image.cpp provides the implementation TU |
 
@@ -70,9 +72,10 @@
   - Thin stateful wrapper around raw OpenGL. One instance lives in `main()`.
   - `bindShader(shader)` — skips `glUseProgram` if `shader.id` already active.
   - `bindTexture(tex, unit)` — skips `glActiveTexture + glBindTexture` if same `tex.id` on that unit. Tracks up to 8 units (`boundTextureIDs_[8]`).
-  - `setInt/Float/Vec3/Mat4` — `glUniform*` forwarded to `boundShaderID_` via `glGetUniformLocation`.
+  - `setInt/Float/Vec3/Mat3/Mat4` — `glUniform*` forwarded to `boundShaderID_` via `glGetUniformLocation`.
   - `clear(r,g,b,a)`, `setViewport`, `setDepthTest`, `setPolygonMode` wrap the equivalent GL calls.
-  - `drawMesh(mesh)` — calls `mesh.draw()` (exists as the canonical draw entry point for future batching).
+  - `drawMesh(mesh)` — calls `mesh.draw()`.
+  - `drawMeshInstanced(mesh, count)` — `glBindVertexArray` + `glDrawElementsInstanced`.
   - Does NOT own any GL objects — purely state-tracks existing ones.
 
   ### Texture
@@ -88,20 +91,41 @@
   - Non-owning `Mesh*` (into `MeshCache`) and non-owning `const Texture*` (into `TextureCache`). Also stores `meshPath` and `texPath` (basenames relative to exe) for serialization.
   - Holds `pos`, `rot` (Euler degrees), `scale`, and composed `glm::mat4 transform`.
   - `rebuildTransform()` composes translate → rotateY → rotateX → rotateZ → scale.
-  - `draw(RenderDevice&)` — binds its texture via `rd.bindTexture()` (cache-aware), sets `uTileSize` + `u_Model`, calls `rd.drawMesh()`. Skips silently if `mesh.vao == 0`.
-  - Move-only (copy deleted). Safe to store in `std::vector<SceneObject>`.
+  - No `draw()` method — rendering is exclusively through the instanced path in `main.cpp`. `RenderDevice.hpp` is NOT included here.
+  - Copyable (`= default`; shallow copy is safe since all pointers are non-owning). Safe to store in `std::vector<SceneObject>` and snapshot for undo.
   - Adding a new scene prop: construct, set label/mesh/pos, call `rebuildTransform()`, `push_back(std::move(obj))`.
 
   ### SceneEditor
-  - Minimal world-editing UI. `draw(vector<SceneObject>&)` iterates the vector directly — no stored state.
-  - Renders nested collapsing headers (Position + Rotation + Scale) per object; uses `PushID/PopID` for unique widget IDs.
+  - Minimal world-editing UI. `draw(vector<SceneObject>&, TextureCache&, exeDir)` iterates the vector directly.
+  - Renders collapsing headers per object with nested Position/Rotation/Scale/Texture tree nodes; uses `PushID/PopID` for unique widget IDs.
   - Calls `obj.rebuildTransform()` whenever any field changes.
+  - Called from `SceneUI::draw()`, not directly from `main.cpp`.
+  - **Selection**: `selectedIdx_` (public int, -1 = none). Set on any click of a header (`IsItemClicked`). Selected header rendered with `HeaderActive` color tint.
+  - **Inline rename**: `editingLabelIdx_` + `labelEditBuf_[128]` + `focusLabelEdit_` flag. Double-clicking a header enters rename mode: `InputText` replaces the header, keyboard focus is set automatically. Enter/click-away commits (via `commitRename_`); Escape cancels. Name clash (checked live via `labelClash_`) turns the field red and blocks commit — user must change the name or press Escape. Delete correctly adjusts both `selectedIdx_` and `editingLabelIdx_`.
+  - **Texture swap**: inside the Texture tree node, shows current `texPath` + a scrollable `BeginChild` list of `.jpg`/`.jpeg`/`.png` files in `exeDir`. Clicking any entry immediately updates `obj.texPath` and `obj.tex` via `texCache.get()`.
+  - **Undo**: `undoObjects_` + `hasUndo_` (public). Snapshot saved before delete and paste; restored by Ctrl+Z in `SceneUI`.
+  - **Group field**: Enter-to-commit staging buffer (`groupEditIdx_`, `groupEditBuf_`). Group header double-click → rename InputText (`editingGroupName_`, `groupNameBuf_`); Enter renames all objects in group.
+
+  ### Dialogs
+  - All dialog structs live in `Dialogs.hpp`. Convention: `void open(...)` pre-fills state + calls `ImGui::OpenPopup`, `draw()` returns `bool` true on confirm.
+  - `SaveDialog` — filename input, saves via `SceneSerializer::save`.
+  - `LoadDialog` — scrollable `.txt` picker + filename input, loads via `SceneSerializer::load`, stores `error` string for caller to display.
+  - `AddDialog` — mesh picker (`.fbx`/`.obj`), texture picker, label input; saves undo snapshot before push_back.
+  - `SpawnDialog` — DragFloat XYZ + "Use Player Position" shortcut; writes `spawnPos` on confirm.
+
+  ### SceneUI
+  - Header-only class (`SceneUI.hpp`, ~160 lines) that orchestrates the ImGui UI. Includes `Dialogs.hpp` and `SceneEditor.hpp`.
+  - Owns: `SceneEditor editor_`, `SpawnDialog spawn_`, `SaveDialog save_`, `LoadDialog load_`, `AddDialog add_`, `ImGuiStyle defaultStyle_`, scale index, `Clipboard clipboard_`, `bool clipboardValid_`.
+  - `init(const ImGuiStyle&)` — call once after `ImGui::CreateContext()` to capture default style for scale reset.
+  - `draw(cursorLocked, useAffineMapping, useNormalMap, noclip, exeDir, meshCache, texCache, platform, objects, playerPos, spawnPos&)` — early-return if cursor locked; renders FPS overlay + Scene window each frame. `spawnPos` is read (for save) and written (by SpawnDialog).
+  - **Copy/paste**: `Clipboard` struct holds plain value fields (meshPath, texPath, label, pos, rot, scale, texTile, collidable). Ctrl+C copies selected object; Ctrl+V pastes (saves undo snapshot first); Ctrl+Z restores last undo snapshot.
+  - Dialog structs defined in `Dialogs.hpp` — see Dialogs section.
 
   ### SceneSerializer
-  - `save(filePath, objects)` / `load(filePath, meshCache, texCache, objects)` — header-only, no new dependencies.
-  - INI-style format: `[object]` sections with `label`, `mesh`, `tex`, `pos`, `rot`, `scale`, `tile` fields.
+  - `save(filePath, platform, objects, spawnPos)` / `load(filePath, meshCache, texCache, platform, objects, spawnPos)` — header-only, no new dependencies.
+  - INI-style format: top-level `spawn=x y z`, then `[platform]` section (exactly one), then `[object]` sections. Fields: `label`, `mesh`, `tex`, `pos`, `rot`, `scale`, `tile`, `collidable`, `normalTex`, `group`.
   - Asset paths are basenames; resolved relative to the scene file's directory (= exe dir) on load.
-  - Load clears `objects` and rebuilds from file. Ground platform is never saved (hardcoded in `main.cpp`).
+  - Load clears `objects`, overwrites `platform`, and sets `spawnPos`. Missing `spawn=` or `[platform]` leaves those params unchanged (backward-compatible with old files).
   - Returns `bool` — `false` if file not found; caller checks `mesh->vao == 0` per object to detect missing FBX.
 
   ### Camera
@@ -114,16 +138,31 @@
   - Cursor pos callback is registered **before** `ImGui_ImplGlfw_InitForOpenGL` so ImGui auto-chains it — our callback fires first, then ImGui's.
 
   ### Player
-  - Collision: horizontal AABB test at `oldY + 0.1` to avoid vertical motion false-triggers.
-  - Landing: checks feet Y against `platformTopY` within XZ footprint.
+  - Collision: **axis-separated** horizontal AABB — tests `testX` (move only X, keep old Z) and `testZ` (move only Z, keep old X) independently. Blocked axis reverts; unblocked axis slides. Enables wall-sliding without stopping dead.
+  - `blockedBy[]` vector (one bool per object): objects that triggered horizontal collision are excluded from the landing check that same frame, preventing snap-up/fall oscillation when standing against a wall.
+  - Landing: checks feet Y against `platformTopY` / object top within XZ footprint, skipping any `blockedBy[i]` objects.
   - Respawn: falls below `FALL_LIMIT = -20.0f` → teleport to `spawnPos_`.
   - `eyePosition()` = `position + (0, 1.6, 0)`.
+  - `dt` is clamped to `0.05f` (20 fps floor) in `main.cpp` before passing to `player.update()` to prevent physics spikes on slow frames (e.g. first-frame asset loads).
+  - **Noclip** (`bool noclip` param, default false): skips all collision/gravity/jump. WASD moves horizontally, E ascends, Q descends. `verticalVelocity` zeroed each frame so re-enabling normal mode doesn't cause a sudden drop. Toggled via "Noclip (Q/E up/down)" checkbox in Scene panel; stored in `AppState::noclip`.
 
   ### Lighting
   - Point light at `player.eyePosition()` each frame via `u_LightPos` uniform.
-  - Fragment normal uses interpolated `vNormal` (computed in vertex shader as `mat3(transpose(inverse(u_Model))) * aNormal`, correctly handles model rotation).
-    - Previously used `dFdx`/`dFdy` on `vFragPos`, but this caused black shimmer at triangle edges: the GPU's 2×2 pixel quads straddle triangle boundaries, producing garbage derivatives and a random normal that faces away from the light.
-  - Normal orientation: `geomN = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0)` — corrects for FBX winding without backface culling (assets use CW winding, so `glEnable(GL_CULL_FACE)` kills all geometry). Old upward-flip hack removed.
+  - Fragment normal uses interpolated `vNormal` (computed in vertex shader as `i_NormalMat * aNormal`). The normal matrix is computed CPU-side once per object as `mat3(transpose(inverse(transform)))` and uploaded as a per-instance vertex attrib.
+    - Previously used `dFdx`/`dFdy` on `vFragPos` for normals, but this caused black shimmer at triangle edges (GPU 2×2 quads straddle boundaries → garbage derivatives).
+  - Normal orientation: `geomN = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0)` — corrects for FBX winding without backface culling. Old upward-flip hack removed.
+
+  ### Instanced rendering
+  - All scene objects (platform + `objects` vector) are rendered in one grouped pass — one `glDrawElementsInstanced` per unique (mesh, texture) pair.
+  - `InstanceData` struct (104 bytes, verified by `static_assert`): `float model[16]` + `float normalMat[9]` + `float tileSize`.
+  - Instance attrib layout (divisor=1, set up once per VAO via `setupInstanceAttribs`):
+    - Attribs 3–6: `mat4 i_Model` (64 bytes, 4 × vec4)
+    - Attribs 7–9: `mat3 i_NormalMat` (36 bytes, 3 × vec3 at 12-byte stride within struct, offset 64)
+    - Attrib 10: `float i_TileSize` (4 bytes, offset 100)
+  - `instancedVAOs` (`unordered_set<GLuint>`) tracks which VAOs have been augmented; `setupInstanceAttribs` is called lazily on first draw.
+  - `instanceVBO` is a single shared `GL_DYNAMIC_DRAW` buffer re-uploaded each group; one VBO is enough since groups are drawn sequentially.
+  - Normal matrix computed CPU-side: `glm::mat3(glm::transpose(glm::inverse(o->transform)))`, packed with `memcpy` into `normalMat[9]`.
+  - Vertex shader reads `i_Model`, `i_NormalMat`, `i_TileSize` as per-instance inputs; passes `vNormalMat` (mat3) and `vTileSize` (float) to fragment shader as varyings.
 
   ### Texture mapping modes (u_UseAffine)
   - Toggled via **"Retro Texture Warp"** checkbox in the ImGui Scene panel (Tab to open).
@@ -160,13 +199,14 @@
   - **FPS overlay** — frameless semi-transparent window pinned top-left (10,10); always visible when cursor is unlocked; `NoInputs` so it never intercepts clicks.
   - **Scene window** — `AlwaysAutoResize`; sections top-to-bottom:
     1. UI Scale toggle button
-    2. Separator → Retro Texture Warp + Normal Mapping checkboxes
+    2. Separator → Retro Texture Warp + Normal Mapping + Noclip (Q/E up/down) checkboxes
     3. Separator + "Scene" label + Separator → Save Scene / Load Scene buttons + red error text if last load failed
-    4. Add Object button
+    4. Set Spawn button
+    5. Add Object button
     5. Separator → per-object collapsing headers (SceneEditor)
   - **Save dialog** (`BeginPopupModal`) — text input for filename (no `.txt`), preview line, Save/Cancel.
   - **Load dialog** — scrollable list of `.txt` files in exe dir (click to select), text input, Load/Cancel. On load failure shows red text: file-not-found or list of FBX basenames with `vao == 0`.
-  - **Add Object dialog** — scrollable list of `.fbx` files in exe dir (click highlights selection), label input (auto-filled from stem), Add (disabled until selection)/Cancel. New object spawns at `player.position`, `rot=(90,0,0)`, `scale=(1,1,1)`, `tex=bricks_color.jpg`. Duplicate labels get ` 2`, ` 3` suffix.
+  - **Add Object dialog** — scrollable mesh picker (`.fbx`/`.obj`) + scrollable texture picker (`.jpg`/`.jpeg`/`.png`; defaults to `bricks_color.jpg` if none selected) + label input (auto-filled from mesh stem). Add disabled until mesh selected. New object spawns at `player.position`, `rot=(90,0,0)`, `scale=(1,1,1)`. Duplicate labels get ` 2`, ` 3` suffix.
 
   ### Controls
   | Key | Action |
@@ -176,20 +216,15 @@
   | Mouse | Look (FPS) |
   | Tab | Toggle cursor lock / show ImGui Scene panel |
   | F1 | Wireframe debug mode (also prints pos/collision/grounded 1×/sec) |
+  | Q/E | Descend/Ascend (noclip mode only) |
   | Escape | Quit |
 
-  ## Known/pending refactors
-  - **`RenderDevice::loc()` is uncached**: calls `glGetUniformLocation` on every uniform set, every frame. A per-shader `unordered_map<string, GLint>` cache would eliminate repeated string lookups.
-  - ~~**`Shader` dead methods**~~: removed — `use()`, `setInt/Float/Vec3/Mat4` stripped from `Shader.hpp`.
-  - ~~**`Texture::bind()` dead method**~~: removed from `Texture.hpp`.
-  - ~~**`Entity.hpp` dead file**~~: deleted.
-  - ~~**No `TextureCache`**~~: implemented — `TextureCache.hpp`, `SceneObject::tex` is now a non-owning pointer.
-  - ~~**`Entity` vs `SceneObject` asymmetry**~~: resolved — platform converted to `SceneObject` with TRS (pos=(0,-1,-5), rot=(90,0,0)°, scale=(20,20,0.2)).
-
-  ## Planned features (not yet started)
-  - ~~**Save/load scene**~~: implemented — `SceneSerializer.hpp`, INI-style `.txt` next to the exe. Save/Load use file picker popups (lists `.txt` files in exe dir). Stores label, meshPath, texPath, pos, rot, scale, tile per object. Ground platform is NOT saved (hardcoded collision floor). Missing FBX reported as red error text in Scene panel.
+  ## Planned features
+  - ~~**Save/load scene**~~: implemented — `SceneSerializer.hpp`, INI-style `.txt` next to the exe. Saves spawn point, ground platform state, and all scene objects. Load restores all three and teleports player to spawn. Missing FBX reported as red error text in Scene panel.
   - ~~**Add Object in-editor**~~: implemented — "Add Object" button opens FBX picker popup; spawns at player position with auto-numbered label if duplicate.
-  - **Instanced rendering**: group SceneObjects by mesh path → `glDrawElementsInstanced`. Requires instance VBO with per-instance `mat4` (attribs 3–6, divisor=1) and a grouped render pass.
+  - ~~**Instanced rendering**~~: implemented — groups by (mesh, texture) pair, one `glDrawElementsInstanced` per group. `InstanceData` struct with model mat4 + normal mat3 + tileSize; per-instance attribs 3–10; lazy VAO augmentation.
+  - ~~**OBJ support**~~: enabled (`ASSIMP_BUILD_OBJ_IMPORTER ON`). OBJ meshes load and render fine; triplanar bricks texture applied by default (MTL ignored). `modular_terrain_collection/` contains 100+ beach/cave terrain OBJs with `Materials_Modular_Terrain.mtl` — 35 flat-color Kd-only materials, no texture maps.
+  - **Vertex color / MTL diffuse fallback** *(planned)*: Add `u_UseVertexColor` bool uniform + `u_DiffuseColor` vec3. Fragment shader skips texture sample and uses the flat color instead. Read `aiMaterial::COLOR_DIFFUSE` (`Kd`) per submesh on OBJ load; expose as `diffuseColor` field on `SceneObject`. Enables rapid low-poly prototyping with the modular terrain palette.
 
   ## Asset library (assets/Pieces/)
   Binary FBX files (`Kaydara FBX Binary`). 79 pieces total:
@@ -200,9 +235,8 @@
   - **Doors/Windows**: door, door1, door2, door3, window, window1
   - **Railings/Fences**: railing, railing edge, fence, fence2, fence3, fence edge, fence wood
   - **Pillars**: pillar, pillar1, pillar2, pillar3, pillar4
-  - **Stairs**: (see above)
   - **Primitives**: cube, cube4–9, cylinder, cylinder1–5, sphere, sphere1, sphere2, cone, cone1–4, torus, box
   - **Props**: ladder, ladder1, spike, spikes big, spikes small, coin, key, arrow, toggle switch
 
   ## Texture library (assets/Textures/)
-  - **Bricks076A_1K-JPG (2)/**: Full PBR set — Color (active), AO, Displacement, NormalGL, NormalDX, Roughness. Only Color is copied to the build dir currently. NormalGL is ready for normal mapping when the shader supports it.
+  - **Bricks076A_1K-JPG (2)/**: Full PBR set — Color + NormalGL copied to build as `bricks_color.jpg` / `bricks_normal.jpg` (both active). AO, Displacement, NormalDX, Roughness present in source but not copied.

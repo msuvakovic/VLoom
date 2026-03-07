@@ -1,11 +1,18 @@
 #pragma once
-#include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
+#include <vector>
 #include <cmath>
 #include "SceneObject.hpp"
 
 class Player {
 public:
+    struct ControlState {
+        bool forward = false, back  = false;
+        bool left    = false, right = false;
+        bool jump    = false;
+        bool up      = false, down  = false; // noclip only
+    };
+
     glm::vec3 position;
     float     verticalVelocity = 0.0f;
     bool      isGrounded       = false;
@@ -21,29 +28,67 @@ public:
 
     explicit Player(glm::vec3 spawnPos) : position(spawnPos), spawnPos_(spawnPos) {}
 
-    // allowMove = false when ImGui owns the keyboard (cursor unlocked + WantCaptureKeyboard).
-    // Gravity, collision, and respawn always run so the player doesn't freeze in midair.
-    void update(GLFWwindow* win, float dt, float azimuth, const SceneObject& platform, bool allowMove = true) {
-        auto [platMin, platMax] = platform.worldAABB();
-        float platformTopY = platMax.y;
+    void setSpawn(glm::vec3 p) {
+        spawnPos_        = p;
+        position         = p;
+        verticalVelocity = 0.0f;
+        isGrounded       = false;
+    }
 
+    // ctrl fields are all false when ImGui owns the keyboard — caller is responsible.
+    // Gravity, collision, and respawn always run so the player doesn't freeze in midair.
+    // noclip = true skips all collision/gravity; up/down ascend/descend.
+    void update(const ControlState& ctrl, float dt, float azimuth,
+                const SceneObject& platform,
+                const std::vector<SceneObject>& objects,
+                bool noclip = false)
+    {
         glm::vec3 forward(-sinf(azimuth), 0.0f, -cosf(azimuth));
         glm::vec3 right(   cosf(azimuth), 0.0f, -sinf(azimuth));
 
-        glm::vec3 oldPos = position;
-        if (allowMove) {
-            if (glfwGetKey(win, GLFW_KEY_W) == GLFW_PRESS) position += forward * MOVE_SPEED * dt;
-            if (glfwGetKey(win, GLFW_KEY_S) == GLFW_PRESS) position -= forward * MOVE_SPEED * dt;
-            if (glfwGetKey(win, GLFW_KEY_A) == GLFW_PRESS) position -= right   * MOVE_SPEED * dt;
-            if (glfwGetKey(win, GLFW_KEY_D) == GLFW_PRESS) position += right   * MOVE_SPEED * dt;
+        if (noclip) {
+            if (ctrl.forward) position += forward * MOVE_SPEED * dt;
+            if (ctrl.back)    position -= forward * MOVE_SPEED * dt;
+            if (ctrl.left)    position -= right   * MOVE_SPEED * dt;
+            if (ctrl.right)   position += right   * MOVE_SPEED * dt;
+            if (ctrl.up)      position.y += MOVE_SPEED * dt;
+            if (ctrl.down)    position.y -= MOVE_SPEED * dt;
+            verticalVelocity = 0.0f;
+            isGrounded       = false;
+            return;
         }
 
-        // Horizontal side-collision: test at old Y to avoid vertical motion triggering it
-        glm::vec3 testH(position.x, oldPos.y + 0.1f, position.z);
-        lastColliding = aabbOverlap(testH, platMin, platMax);
-        if (lastColliding) { position.x = oldPos.x; position.z = oldPos.z; }
+        auto [platMin, platMax] = platform.worldAABB();
 
-        if (allowMove && glfwGetKey(win, GLFW_KEY_SPACE) == GLFW_PRESS && isGrounded) {
+        glm::vec3 oldPos = position;
+        if (ctrl.forward) position += forward * MOVE_SPEED * dt;
+        if (ctrl.back)    position -= forward * MOVE_SPEED * dt;
+        if (ctrl.left)    position -= right   * MOVE_SPEED * dt;
+        if (ctrl.right)   position += right   * MOVE_SPEED * dt;
+
+        // Axis-separated horizontal collision: test X and Z independently so the player
+        // slides along surfaces instead of stopping dead on contact.
+        glm::vec3 testX(position.x, oldPos.y + 0.1f, oldPos.z);
+        glm::vec3 testZ(oldPos.x,   oldPos.y + 0.1f, position.z);
+
+        bool blockedX = aabbOverlap(testX, platMin, platMax);
+        bool blockedZ = aabbOverlap(testZ, platMin, platMax);
+        if (blockedX) position.x = oldPos.x;
+        if (blockedZ) position.z = oldPos.z;
+        lastColliding = blockedX || blockedZ;
+
+        std::vector<bool> blockedBy(objects.size(), false);
+        for (int i = 0; i < (int)objects.size(); ++i) {
+            if (!objects[i].collidable) continue;
+            auto [oMin, oMax] = objects[i].worldAABB();
+            bool bx = aabbOverlap(testX, oMin, oMax);
+            bool bz = aabbOverlap(testZ, oMin, oMax);
+            if (bx) position.x = oldPos.x;
+            if (bz) position.z = oldPos.z;
+            if (bx || bz) { lastColliding = true; blockedBy[i] = true; }
+        }
+
+        if (ctrl.jump && isGrounded) {
             verticalVelocity = JUMP_VEL;
             isGrounded = false;
         }
@@ -52,12 +97,27 @@ public:
         position.y       += verticalVelocity * dt;
         isGrounded        = false;
 
-        // Land on the platform's top face within its XZ footprint
-        if (position.y <= platformTopY &&
-            position.x + RADIUS > platMin.x && position.x - RADIUS < platMax.x &&
+        // Find the highest surface the player is standing on (platform + scene objects).
+        // Guard: only count a surface if the player was above it before this frame's
+        // gravity step — prevents snapping up when walking into the side of an object.
+        float landingY = -1e30f;
+
+        if (position.x + RADIUS > platMin.x && position.x - RADIUS < platMax.x &&
             position.z + RADIUS > platMin.z && position.z - RADIUS < platMax.z)
-        {
-            position.y       = platformTopY;
+            landingY = platMax.y;
+
+        for (int i = 0; i < (int)objects.size(); ++i) {
+            if (!objects[i].collidable) continue;
+            if (blockedBy[i]) continue;                               // don't snap up to a wall we just hit
+            auto [oMin, oMax] = objects[i].worldAABB();
+            if (oldPos.y >= oMax.y - 0.05f &&                        // was above (or on) top
+                position.x + RADIUS > oMin.x && position.x - RADIUS < oMax.x &&
+                position.z + RADIUS > oMin.z && position.z - RADIUS < oMax.z)
+                landingY = glm::max(landingY, oMax.y);
+        }
+
+        if (landingY > -1e30f && position.y <= landingY) {
+            position.y       = landingY;
             verticalVelocity = 0.0f;
             isGrounded       = true;
         }

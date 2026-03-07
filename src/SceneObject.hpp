@@ -6,23 +6,26 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include "Mesh.hpp"
 #include "Texture.hpp"
-#include "RenderDevice.hpp"
 
 struct SceneObject {
     std::string    label;
     std::string    meshPath;           // basename relative to exe, e.g. "ramp1.fbx"
     std::string    texPath;            // basename relative to exe, e.g. "bricks_color.jpg"
-    const Mesh*    mesh = nullptr;     // non-owning; points into MeshCache
-    const Texture* tex  = nullptr;     // non-owning; points into TextureCache
+    std::string    normalTexPath;      // basename, empty = use scene default
+    std::string    groupName;          // empty = ungrouped
+    const Mesh*    mesh      = nullptr; // non-owning; points into MeshCache
+    const Texture* tex       = nullptr; // non-owning; points into TextureCache
+    const Texture* normalTex = nullptr; // non-owning; nullptr = use scene default
     glm::vec3   pos      = glm::vec3(0.0f);
     glm::vec3   rot      = glm::vec3(0.0f); // Euler degrees, YXZ order
     glm::vec3   scale    = glm::vec3(1.0f);
-    float       texTile  = 1.0f;
+    float       texTile   = 1.0f;
+    bool        collidable = true;
     glm::mat4   transform = glm::mat4(1.0f);
 
     SceneObject() = default;
-    SceneObject(const SceneObject&)            = delete;
-    SceneObject& operator=(const SceneObject&) = delete;
+    SceneObject(const SceneObject&)            = default; // shallow-copy safe: all pointers are non-owning
+    SceneObject& operator=(const SceneObject&) = default;
     SceneObject(SceneObject&&)                 = default;
     SceneObject& operator=(SceneObject&&)      = default;
 
@@ -51,11 +54,4 @@ struct SceneObject {
         return {wMin, wMax};
     }
 
-    void draw(RenderDevice& rd) const {
-        if (!mesh || !mesh->vao) return;
-        if (tex && tex->isValid()) rd.bindTexture(*tex);
-        rd.setFloat("uTileSize", texTile);
-        rd.setMat4("u_Model", transform);
-        rd.drawMesh(*mesh);
-    }
 };

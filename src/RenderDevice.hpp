@@ -2,6 +2,8 @@
 #include <glad/glad.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <unordered_map>
+#include <string>
 #include "Shader.hpp"
 #include "Texture.hpp"
 #include "Mesh.hpp"
@@ -29,10 +31,12 @@ public:
     }
 
     // State-cached — skips glUseProgram if this shader is already active.
+    // Also clears the uniform location cache since locations are per-program.
     void bindShader(const Shader& shader) {
         if (shader.id == boundShaderID_) return;
         glUseProgram(shader.id);
         boundShaderID_ = shader.id;
+        locCache_.clear();
     }
 
     // State-cached per texture unit — skips the driver call if already bound.
@@ -48,15 +52,25 @@ public:
     void setInt  (const char* name, int v)               { glUniform1i (loc(name), v); }
     void setFloat(const char* name, float v)             { glUniform1f (loc(name), v); }
     void setVec3 (const char* name, const glm::vec3& v)  { glUniform3fv(loc(name), 1, glm::value_ptr(v)); }
+    void setMat3 (const char* name, const glm::mat3& m)  { glUniformMatrix3fv(loc(name), 1, GL_FALSE, glm::value_ptr(m)); }
     void setMat4 (const char* name, const glm::mat4& m)  { glUniformMatrix4fv(loc(name), 1, GL_FALSE, glm::value_ptr(m)); }
 
     void drawMesh(const Mesh& mesh) { mesh.draw(); }
+    void drawMeshInstanced(const Mesh& mesh, GLsizei count) {
+        glBindVertexArray(mesh.vao);
+        glDrawElementsInstanced(GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_INT, 0, count);
+    }
 
 private:
     GLuint boundShaderID_      = 0;
     GLuint boundTextureIDs_[8] = {};
+    std::unordered_map<std::string, GLint> locCache_;
 
-    GLint loc(const char* name) const {
-        return glGetUniformLocation(boundShaderID_, name);
+    GLint loc(const char* name) {
+        auto it = locCache_.find(name);
+        if (it != locCache_.end()) return it->second;
+        GLint l = glGetUniformLocation(boundShaderID_, name);
+        locCache_.emplace(name, l);
+        return l;
     }
 };

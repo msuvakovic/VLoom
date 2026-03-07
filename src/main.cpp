@@ -7,6 +7,10 @@
 #include <imgui_impl_opengl3.h>
 #include <iostream>
 #include <filesystem>
+#include <map>
+#include <tuple>
+#include <unordered_set>
+#include <cstring>
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
@@ -17,8 +21,7 @@
 #include "Player.hpp"
 #include "Texture.hpp"
 #include "SceneObject.hpp"
-#include "SceneEditor.hpp"
-#include "SceneSerializer.hpp"
+#include "SceneUI.hpp"
 #include "RenderDevice.hpp"
 #include "MeshCache.hpp"
 #include "TextureCache.hpp"
@@ -26,6 +29,39 @@
 
 static const int WIDTH  = 800;
 static const int HEIGHT = 600;
+
+// Per-instance data layout (must match vertex attrib setup in setupInstanceAttribs):
+//   attribs 3-6  : mat4 model     (64 bytes)
+//   attribs 7-9  : mat3 normalMat (36 bytes, 3 × vec3)
+//   attrib  10   : float tileSize  (4 bytes)
+struct InstanceData {
+    float model[16];
+    float normalMat[9];
+    float tileSize;
+};
+static_assert(sizeof(InstanceData) == 104, "InstanceData layout changed");
+
+// Augments a mesh VAO with divisor=1 instance attribs pointing at ivbo.
+// Called once per VAO the first time it is drawn instanced.
+static void setupInstanceAttribs(GLuint vao, GLuint ivbo) {
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, ivbo);
+    constexpr GLsizei S = sizeof(InstanceData);
+    for (int i = 0; i < 4; ++i) {                      // mat4 i_Model (attribs 3-6)
+        glVertexAttribPointer(3+i, 4, GL_FLOAT, GL_FALSE, S, (void*)(uintptr_t)(i * 16));
+        glEnableVertexAttribArray(3+i);
+        glVertexAttribDivisor(3+i, 1);
+    }
+    for (int i = 0; i < 3; ++i) {                      // mat3 i_NormalMat (attribs 7-9)
+        glVertexAttribPointer(7+i, 3, GL_FLOAT, GL_FALSE, S, (void*)(uintptr_t)(64 + i * 12));
+        glEnableVertexAttribArray(7+i);
+        glVertexAttribDivisor(7+i, 1);
+    }
+    glVertexAttribPointer(10, 1, GL_FLOAT, GL_FALSE, S, (void*)(uintptr_t)100); // float i_TileSize
+    glEnableVertexAttribArray(10);
+    glVertexAttribDivisor(10, 1);
+    glBindVertexArray(0);
+}
 
 static std::filesystem::path exeDir() {
 #ifdef _WIN32
@@ -48,6 +84,7 @@ struct AppState {
     bool  cursorLocked      = true;
     bool  useAffineMapping  = false;
     bool  useNormalMap      = true;
+    bool  noclip            = false;
     bool  prevF1            = false;  // edge-detection for polled toggle keys
     bool  prevTab           = false;
 };
@@ -79,6 +116,10 @@ int main() {
     rd.setDepthTest(true);
     rd.setViewport(0, 0, WIDTH, HEIGHT);
 
+    GLuint instanceVBO = 0;
+    glGenBuffers(1, &instanceVBO);
+    std::unordered_set<GLuint> instancedVAOs; // tracks which VAOs have instance attribs set up
+
     AppState state;
     Camera   camera;
     WinCtx   winCtx{&state, &camera};
@@ -108,11 +149,9 @@ int main() {
     ImGui_ImplGlfw_InitForOpenGL(win, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
-    // Save the default style so we can scale from a clean baseline each time
-    ImGuiStyle defaultStyle = ImGui::GetStyle();
-    static const float    uiScales[]  = { 1.0f, 1.5f, 2.0f };
-    static const char*    uiScaleNames[] = { "Small", "Medium", "Large" };
-    int uiScaleIdx = 0;
+    SceneUI   sceneUI;
+    glm::vec3 spawnPos = {};   // current scene spawn point; saved/loaded with scene
+    sceneUI.init(ImGui::GetStyle());
 
     // ── Scene setup ──────────────────────────────────────────────────────────
     Shader shader = Shader::fromFiles(
@@ -124,7 +163,9 @@ int main() {
     TextureCache texCache;
 
     SceneObject platform;
-    platform.label = "Ground";
+    platform.label    = "Ground";
+    platform.meshPath = ASSET_PATH;
+    platform.texPath  = "bricks_color.jpg";
     platform.mesh  = &meshCache.get(exePath(ASSET_PATH));
     if (!platform.mesh->vao) { glfwTerminate(); return 1; }
     platform.tex     = &texCache.get(exePath("bricks_color.jpg"));
@@ -167,8 +208,6 @@ int main() {
     float platformTopY = platform.worldAABB().second.y;
     Player player(glm::vec3(0.0f, platformTopY + 0.1f, -5.0f));
 
-    SceneEditor editor;
-
     // ── Main loop ────────────────────────────────────────────────────────────
     double prevTime      = glfwGetTime();
     float  debugPrintAcc = 0.0f;
@@ -177,7 +216,7 @@ int main() {
         glfwPollEvents();
 
         double now = glfwGetTime();
-        float  dt  = float(now - prevTime);
+        float  dt  = glm::min(float(now - prevTime), 0.05f); // cap at 20fps to prevent physics spikes
         prevTime   = now;
 
         // ImGui new frame first — this updates WantCaptureMouse / WantCaptureKeyboard
@@ -210,8 +249,17 @@ int main() {
 
         // ── Player update — skip movement input when ImGui owns the keyboard ─
         // Camera is updated by the cursor pos callback during glfwPollEvents() above.
-        const bool allowMove = state.cursorLocked || !io.WantCaptureKeyboard;
-        player.update(win, dt, camera.azimuth, platform, allowMove);
+        Player::ControlState ctrl;
+        if (state.cursorLocked || !io.WantCaptureKeyboard) {
+            ctrl.forward = glfwGetKey(win, GLFW_KEY_W)     == GLFW_PRESS;
+            ctrl.back    = glfwGetKey(win, GLFW_KEY_S)     == GLFW_PRESS;
+            ctrl.left    = glfwGetKey(win, GLFW_KEY_A)     == GLFW_PRESS;
+            ctrl.right   = glfwGetKey(win, GLFW_KEY_D)     == GLFW_PRESS;
+            ctrl.jump    = glfwGetKey(win, GLFW_KEY_SPACE)  == GLFW_PRESS;
+            ctrl.up      = glfwGetKey(win, GLFW_KEY_E)     == GLFW_PRESS;
+            ctrl.down    = glfwGetKey(win, GLFW_KEY_Q)     == GLFW_PRESS;
+        }
+        player.update(ctrl, dt, camera.azimuth, platform, objects, state.noclip);
 
         glm::vec3 eye     = player.eyePosition();
         glm::vec3 lookDir = camera.lookDir();
@@ -232,195 +280,14 @@ int main() {
             debugPrintAcc = 0.0f;
         }
 
-        if (!state.cursorLocked) {
-            // FPS overlay — always visible when cursor is unlocked
-            ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
-            ImGui::SetNextWindowBgAlpha(0.55f);
-            ImGui::Begin("##fps", nullptr,
-                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                ImGuiWindowFlags_NoInputs     | ImGuiWindowFlags_NoNav |
-                ImGuiWindowFlags_NoMove       | ImGuiWindowFlags_NoBringToFrontOnFocus);
-            ImGui::Text("FPS: %.1f  (%.2f ms)", ImGui::GetIO().Framerate,
-                                                 1000.0f / ImGui::GetIO().Framerate);
-            ImGui::End();
+        sceneUI.draw(state.cursorLocked, state.useAffineMapping, state.useNormalMap,
+                     state.noclip, exeDir(), meshCache, texCache, platform, objects, player.position,
+                     spawnPos);
 
-            ImGui::Begin("Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-            ImGui::Text("UI Scale:");
-            ImGui::SameLine();
-            if (ImGui::Button(uiScaleNames[uiScaleIdx])) {
-                uiScaleIdx = (uiScaleIdx + 1) % 3;
-                ImGui::GetStyle() = defaultStyle;
-                ImGui::GetStyle().ScaleAllSizes(uiScales[uiScaleIdx]);
-                ImGui::GetIO().FontGlobalScale = uiScales[uiScaleIdx];
-            }
-
-            ImGui::Separator();
-            ImGui::Checkbox("Retro Texture Warp", &state.useAffineMapping);
-            ImGui::Checkbox("Normal Mapping",     &state.useNormalMap);
-
-            ImGui::Separator();
-            ImGui::Text("Scene");
-            ImGui::Separator();
-            static char        saveNameBuf[128] = "scene";
-            static char        loadNameBuf[128] = "scene";
-            static std::string sceneLoadError;
-
-            if (ImGui::Button("Save Scene"))
-                ImGui::OpenPopup("Save Scene##dlg");
-            ImGui::SameLine();
-            if (ImGui::Button("Load Scene"))
-                ImGui::OpenPopup("Load Scene##dlg");
-            if (!sceneLoadError.empty())
-                ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", sceneLoadError.c_str());
-
-            // Save dialog
-            if (ImGui::BeginPopupModal("Save Scene##dlg", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-                ImGui::Text("Filename (without .txt):");
-                ImGui::SetNextItemWidth(220.0f);
-                ImGui::InputText("##savename", saveNameBuf, sizeof(saveNameBuf));
-                ImGui::TextDisabled("Will save as: %s.txt", saveNameBuf);
-                ImGui::Spacing();
-                if (ImGui::Button("Save", ImVec2(100, 0))) {
-                    if (saveNameBuf[0] != '\0') {
-                        std::string fname = std::string(saveNameBuf) + ".txt";
-                        SceneSerializer::save(exePath(fname.c_str()), objects);
-                    }
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel", ImVec2(100, 0)))
-                    ImGui::CloseCurrentPopup();
-                ImGui::EndPopup();
-            }
-
-            // Load dialog
-            if (ImGui::BeginPopupModal("Load Scene##dlg", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-                ImGui::Text("Available scenes (click to select):");
-                ImGui::BeginChild("##filelist", ImVec2(260, 120), true);
-                {
-                    try {
-                        for (auto& entry : std::filesystem::directory_iterator(exeDir())) {
-                            if (entry.path().extension() == ".txt") {
-                                std::string stem = entry.path().stem().string();
-                                if (ImGui::Selectable(stem.c_str())) {
-                                    strncpy(loadNameBuf, stem.c_str(), sizeof(loadNameBuf) - 1);
-                                    loadNameBuf[sizeof(loadNameBuf) - 1] = '\0';
-                                }
-                            }
-                        }
-                    } catch (...) {}
-                }
-                ImGui::EndChild();
-                ImGui::Spacing();
-                ImGui::Text("Filename (without .txt):");
-                ImGui::SetNextItemWidth(220.0f);
-                ImGui::InputText("##loadname", loadNameBuf, sizeof(loadNameBuf));
-                ImGui::Spacing();
-                if (ImGui::Button("Load", ImVec2(100, 0))) {
-                    if (loadNameBuf[0] != '\0') {
-                        std::string fname = std::string(loadNameBuf) + ".txt";
-                        sceneLoadError.clear();
-                        bool ok = SceneSerializer::load(exePath(fname.c_str()), meshCache, texCache, objects);
-                        if (!ok) {
-                            sceneLoadError = "File not found: " + fname;
-                        } else {
-                            std::string missing;
-                            for (auto& obj : objects) {
-                                if (obj.mesh && obj.mesh->vao == 0)
-                                    missing += "\n  " + obj.meshPath;
-                            }
-                            if (!missing.empty())
-                                sceneLoadError = "Missing FBX (objects won't render):" + missing;
-                        }
-                    }
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel", ImVec2(100, 0)))
-                    ImGui::CloseCurrentPopup();
-                ImGui::EndPopup();
-            }
-
-            ImGui::Spacing();
-            if (ImGui::Button("Add Object"))
-                ImGui::OpenPopup("Add Object##dlg");
-
-            // Add Object dialog
-            if (ImGui::BeginPopupModal("Add Object##dlg", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-                static char addFbxBuf[128]   = "";
-                static char addLabelBuf[64]  = "";
-
-                ImGui::Text("Select FBX:");
-                ImGui::BeginChild("##fbxlist", ImVec2(260, 150), true);
-                {
-                    try {
-                        for (auto& entry : std::filesystem::directory_iterator(exeDir())) {
-                            if (entry.path().extension() == ".fbx") {
-                                std::string fname = entry.path().filename().string();
-                                bool selected = (fname == addFbxBuf);
-                                if (ImGui::Selectable(fname.c_str(), selected)) {
-                                    strncpy(addFbxBuf, fname.c_str(), sizeof(addFbxBuf) - 1);
-                                    addFbxBuf[sizeof(addFbxBuf) - 1] = '\0';
-                                    std::string stem = entry.path().stem().string();
-                                    strncpy(addLabelBuf, stem.c_str(), sizeof(addLabelBuf) - 1);
-                                    addLabelBuf[sizeof(addLabelBuf) - 1] = '\0';
-                                }
-                            }
-                        }
-                    } catch (...) {}
-                }
-                ImGui::EndChild();
-
-                ImGui::Spacing();
-                ImGui::Text("Label:");
-                ImGui::SetNextItemWidth(220.0f);
-                ImGui::InputText("##addlabel", addLabelBuf, sizeof(addLabelBuf));
-
-                ImGui::Spacing();
-                bool noSelection = (addFbxBuf[0] == '\0');
-                if (noSelection) ImGui::BeginDisabled();
-                if (ImGui::Button("Add", ImVec2(100, 0))) {
-                    SceneObject obj;
-                    obj.meshPath = addFbxBuf;
-                    obj.texPath  = "bricks_color.jpg";
-                    {
-                        std::string base = addLabelBuf[0] ? addLabelBuf : obj.meshPath;
-                        obj.label = base;
-                        int suffix = 2;
-                        bool clash;
-                        do {
-                            clash = false;
-                            for (auto& existing : objects)
-                                if (existing.label == obj.label) { clash = true; break; }
-                            if (clash) obj.label = base + " " + std::to_string(suffix++);
-                        } while (clash);
-                    }
-                    obj.mesh     = &meshCache.get(exePath(obj.meshPath.c_str()));
-                    obj.tex      = &texCache.get(exePath(obj.texPath.c_str()));
-                    obj.pos      = player.position;
-                    obj.rot      = glm::vec3(90.0f, 0.0f, 0.0f);
-                    obj.scale    = glm::vec3(1.0f);
-                    obj.texTile  = 1.0f;
-                    obj.rebuildTransform();
-                    objects.push_back(std::move(obj));
-                    addFbxBuf[0]  = '\0';
-                    addLabelBuf[0] = '\0';
-                    ImGui::CloseCurrentPopup();
-                }
-                if (noSelection) ImGui::EndDisabled();
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel", ImVec2(100, 0))) {
-                    addFbxBuf[0]  = '\0';
-                    addLabelBuf[0] = '\0';
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::EndPopup();
-            }
-
-            ImGui::Separator();
-            editor.draw(objects);
-
-            ImGui::End();
+        if (sceneUI.hasPendingSpawn) {
+            spawnPos = sceneUI.pendingSpawn;
+            player.setSpawn(spawnPos);
+            sceneUI.hasPendingSpawn = false;
         }
 
         rd.clear(0.05f, 0.05f, 0.07f);
@@ -434,9 +301,51 @@ int main() {
         rd.setFloat("u_LightStrength", 1.0f);
         rd.setInt("u_UseAffine",    state.useAffineMapping ? 1 : 0);
         rd.setInt("u_UseNormalMap", state.useNormalMap    ? 1 : 0);
-        if (normalTex.isValid()) rd.bindTexture(normalTex, GL_TEXTURE1);
-        platform.draw(rd);
-        for (auto& obj : objects) obj.draw(rd);
+        // ── Instanced rendering ───────────────────────────────────────────────
+        // Collect everything to draw (platform + scene objects).
+        std::vector<const SceneObject*> drawList;
+        drawList.push_back(&platform);
+        for (auto& obj : objects) drawList.push_back(&obj);
+
+        // Group by (mesh, colorTex, normalTex) — same triple → one draw call.
+        using GroupKey = std::tuple<const Mesh*, const Texture*, const Texture*>;
+        std::map<GroupKey, std::vector<const SceneObject*>> renderGroups;
+        for (auto* o : drawList) {
+            if (o->mesh && o->mesh->vao)
+                renderGroups[{o->mesh, o->tex, o->normalTex}].push_back(o);
+        }
+
+        // Build instance buffer and draw each group.
+        std::vector<InstanceData> instances;
+        for (auto& [key, grpObjs] : renderGroups) {
+            auto [mesh, tex, nrm] = key;
+            if (tex && tex->isValid()) rd.bindTexture(*tex);
+            // Per-object normal map, falling back to scene default
+            if (nrm && nrm->isValid()) rd.bindTexture(*nrm, GL_TEXTURE1);
+            else if (normalTex.isValid()) rd.bindTexture(normalTex, GL_TEXTURE1);
+
+            // Lazily augment this VAO with instance attrib pointers.
+            if (instancedVAOs.find(mesh->vao) == instancedVAOs.end()) {
+                setupInstanceAttribs(mesh->vao, instanceVBO);
+                instancedVAOs.insert(mesh->vao);
+            }
+
+            instances.clear();
+            for (auto* o : grpObjs) {
+                InstanceData d;
+                memcpy(d.model, glm::value_ptr(o->transform), 64);
+                glm::mat3 nm = glm::mat3(glm::transpose(glm::inverse(o->transform)));
+                memcpy(d.normalMat, glm::value_ptr(nm), 36);
+                d.tileSize = o->texTile;
+                instances.push_back(d);
+            }
+
+            glBindBuffer(GL_ARRAY_BUFFER, instanceVBO);
+            glBufferData(GL_ARRAY_BUFFER,
+                         (GLsizeiptr)(instances.size() * sizeof(InstanceData)),
+                         instances.data(), GL_DYNAMIC_DRAW);
+            rd.drawMeshInstanced(*mesh, (GLsizei)instances.size());
+        }
 
         if (state.debugMode) rd.setPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
@@ -445,6 +354,8 @@ int main() {
 
         glfwSwapBuffers(win);
     }
+
+    glDeleteBuffers(1, &instanceVBO);
 
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
