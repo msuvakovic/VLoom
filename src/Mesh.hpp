@@ -12,8 +12,9 @@ class Mesh {
 public:
     GLuint    vao = 0, vbo = 0, ebo = 0;
     GLsizei   indexCount = 0;
-    glm::vec3 boundsMin  = glm::vec3( FLT_MAX);
-    glm::vec3 boundsMax  = glm::vec3(-FLT_MAX);
+    glm::vec3 boundsMin      = glm::vec3( FLT_MAX);
+    glm::vec3 boundsMax      = glm::vec3(-FLT_MAX);
+    glm::vec3 defaultDiffuse = glm::vec3(1.0f);    // Kd from first material, white if absent
 
     Mesh() = default;
 
@@ -31,16 +32,18 @@ public:
     Mesh(Mesh&& o) noexcept
         : vao(o.vao), vbo(o.vbo), ebo(o.ebo),
           indexCount(o.indexCount),
-          boundsMin(o.boundsMin), boundsMax(o.boundsMax)
+          boundsMin(o.boundsMin), boundsMax(o.boundsMax),
+          defaultDiffuse(o.defaultDiffuse)
     { o.vao = o.vbo = o.ebo = 0; }
 
     Mesh& operator=(Mesh&& o) noexcept {
         if (this != &o) {
             if (vao) { glDeleteVertexArrays(1, &vao); glDeleteBuffers(1, &vbo); glDeleteBuffers(1, &ebo); }
             vao = o.vao; vbo = o.vbo; ebo = o.ebo;
-            indexCount = o.indexCount;
-            boundsMin  = o.boundsMin;
-            boundsMax  = o.boundsMax;
+            indexCount     = o.indexCount;
+            boundsMin      = o.boundsMin;
+            boundsMax      = o.boundsMax;
+            defaultDiffuse = o.defaultDiffuse;
             o.vao = o.vbo = o.ebo = 0;
         }
         return *this;
@@ -104,6 +107,13 @@ public:
 
         std::cout << "Loaded " << scene->mNumMeshes << " mesh(es), "
                   << indexOffset << " verts, " << indices.size() / 3 << " tris\n";
+
+        // Read Kd diffuse from first material (OBJ MTL; white fallback).
+        if (scene->mNumMaterials > 0) {
+            aiColor3D col(1.0f, 1.0f, 1.0f);
+            if (scene->mMaterials[0]->Get(AI_MATKEY_COLOR_DIFFUSE, col) == AI_SUCCESS)
+                result.defaultDiffuse = glm::vec3(col.r, col.g, col.b);
+        }
 
         result.indexCount = (GLsizei)indices.size();
 

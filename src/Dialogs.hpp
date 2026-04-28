@@ -5,18 +5,21 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include "EditorWidgets.hpp"
 #include "SceneObject.hpp"
 #include "SceneSerializer.hpp"
 #include "MeshCache.hpp"
 #include "TextureCache.hpp"
 
 struct SaveDialog {
-    char buf[128] = "scene";
+    char buf[128]  = "scene";
+    bool wantOpen_ = false;
 
-    void open() { ImGui::OpenPopup("Save Scene##dlg"); }
+    void open() { wantOpen_ = true; }
 
     void draw(SceneObject& platform, std::vector<SceneObject>& objects,
               glm::vec3 spawnPos, const std::filesystem::path& exeDir) {
+        if (wantOpen_) { ImGui::OpenPopup("Save Scene##dlg"); wantOpen_ = false; }
         if (!ImGui::BeginPopupModal("Save Scene##dlg", nullptr,
                                     ImGuiWindowFlags_AlwaysAutoResize)) return;
         ImGui::Text("Filename (without .txt):");
@@ -36,16 +39,18 @@ struct SaveDialog {
 };
 
 struct LoadDialog {
-    char        buf[128] = "scene";
+    char        buf[128]  = "scene";
     std::string error;
+    bool        wantOpen_ = false;
 
-    void open() { ImGui::OpenPopup("Load Scene##dlg"); }
+    void open() { wantOpen_ = true; }
 
     void draw(MeshCache& meshCache, TextureCache& texCache,
               SceneObject& platform, std::vector<SceneObject>& objects,
               glm::vec3& spawnOut, bool& spawnLoaded,
               const std::filesystem::path& exeDir)
     {
+        if (wantOpen_) { ImGui::OpenPopup("Load Scene##dlg"); wantOpen_ = false; }
         if (!ImGui::BeginPopupModal("Load Scene##dlg", nullptr,
                                     ImGuiWindowFlags_AlwaysAutoResize)) return;
         ImGui::Text("Available scenes (click to select):");
@@ -110,40 +115,24 @@ struct AddDialog {
                                     ImGuiWindowFlags_AlwaysAutoResize)) return;
         ImGui::Text("Select Mesh:");
         ImGui::BeginChild("##fbxlist", ImVec2(260, 150), true);
-        try {
-            for (auto& entry : std::filesystem::directory_iterator(exeDir)) {
-                auto ext = entry.path().extension();
-                if (ext == ".fbx" || ext == ".obj") {
-                    std::string fname = entry.path().filename().string();
-                    bool selected = (fname == fbxBuf);
-                    if (ImGui::Selectable(fname.c_str(), selected)) {
-                        strncpy(fbxBuf, fname.c_str(), sizeof(fbxBuf) - 1);
-                        fbxBuf[sizeof(fbxBuf) - 1] = '\0';
-                        std::string stem = entry.path().stem().string();
-                        strncpy(labelBuf, stem.c_str(), sizeof(labelBuf) - 1);
-                        labelBuf[sizeof(labelBuf) - 1] = '\0';
-                    }
-                }
-            }
-        } catch (...) {}
+        fileListItems(exeDir, {".fbx", ".obj"}, fbxBuf,
+            [&](const std::string& fname) {
+                strncpy(fbxBuf, fname.c_str(), sizeof(fbxBuf) - 1);
+                fbxBuf[sizeof(fbxBuf) - 1] = '\0';
+                std::string stem = std::filesystem::path(fname).stem().string();
+                strncpy(labelBuf, stem.c_str(), sizeof(labelBuf) - 1);
+                labelBuf[sizeof(labelBuf) - 1] = '\0';
+            });
         ImGui::EndChild();
 
         ImGui::Spacing();
         ImGui::Text("Select Texture:");
         ImGui::BeginChild("##texlist", ImVec2(260, 100), true);
-        try {
-            for (auto& entry : std::filesystem::directory_iterator(exeDir)) {
-                auto ext = entry.path().extension().string();
-                if (ext == ".jpg" || ext == ".jpeg" || ext == ".png") {
-                    std::string fname = entry.path().filename().string();
-                    bool selected = (fname == texBuf);
-                    if (ImGui::Selectable(fname.c_str(), selected)) {
-                        strncpy(texBuf, fname.c_str(), sizeof(texBuf) - 1);
-                        texBuf[sizeof(texBuf) - 1] = '\0';
-                    }
-                }
-            }
-        } catch (...) {}
+        fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, texBuf,
+            [&](const std::string& fname) {
+                strncpy(texBuf, fname.c_str(), sizeof(texBuf) - 1);
+                texBuf[sizeof(texBuf) - 1] = '\0';
+            });
         ImGui::EndChild();
 
         ImGui::Spacing();
@@ -168,9 +157,10 @@ struct AddDialog {
                     if (clash) obj.label = base + " " + std::to_string(suffix++);
                 } while (clash);
             }
-            obj.mesh    = &meshCache.get((exeDir / obj.meshPath).string());
-            obj.tex     = &texCache.get((exeDir / obj.texPath).string());
-            obj.pos     = playerPos;
+            obj.mesh         = &meshCache.get((exeDir / obj.meshPath).string());
+            obj.tex          = &texCache.get((exeDir / obj.texPath).string());
+            obj.diffuseColor = obj.mesh->defaultDiffuse;
+            obj.pos          = playerPos;
             obj.rot     = glm::vec3(90.0f, 0.0f, 0.0f);
             obj.scale   = glm::vec3(1.0f);
             obj.texTile = 1.0f;

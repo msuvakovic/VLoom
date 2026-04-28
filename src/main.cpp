@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <map>
 #include <tuple>
-#include <unordered_set>
 #include <cstring>
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
@@ -30,38 +29,6 @@
 static const int WIDTH  = 800;
 static const int HEIGHT = 600;
 
-// Per-instance data layout (must match vertex attrib setup in setupInstanceAttribs):
-//   attribs 3-6  : mat4 model     (64 bytes)
-//   attribs 7-9  : mat3 normalMat (36 bytes, 3 × vec3)
-//   attrib  10   : float tileSize  (4 bytes)
-struct InstanceData {
-    float model[16];
-    float normalMat[9];
-    float tileSize;
-};
-static_assert(sizeof(InstanceData) == 104, "InstanceData layout changed");
-
-// Augments a mesh VAO with divisor=1 instance attribs pointing at ivbo.
-// Called once per VAO the first time it is drawn instanced.
-static void setupInstanceAttribs(GLuint vao, GLuint ivbo) {
-    glBindVertexArray(vao);
-    glBindBuffer(GL_ARRAY_BUFFER, ivbo);
-    constexpr GLsizei S = sizeof(InstanceData);
-    for (int i = 0; i < 4; ++i) {                      // mat4 i_Model (attribs 3-6)
-        glVertexAttribPointer(3+i, 4, GL_FLOAT, GL_FALSE, S, (void*)(uintptr_t)(i * 16));
-        glEnableVertexAttribArray(3+i);
-        glVertexAttribDivisor(3+i, 1);
-    }
-    for (int i = 0; i < 3; ++i) {                      // mat3 i_NormalMat (attribs 7-9)
-        glVertexAttribPointer(7+i, 3, GL_FLOAT, GL_FALSE, S, (void*)(uintptr_t)(64 + i * 12));
-        glEnableVertexAttribArray(7+i);
-        glVertexAttribDivisor(7+i, 1);
-    }
-    glVertexAttribPointer(10, 1, GL_FLOAT, GL_FALSE, S, (void*)(uintptr_t)100); // float i_TileSize
-    glEnableVertexAttribArray(10);
-    glVertexAttribDivisor(10, 1);
-    glBindVertexArray(0);
-}
 
 static std::filesystem::path exeDir() {
 #ifdef _WIN32
@@ -115,10 +82,6 @@ int main() {
     RenderDevice rd;
     rd.setDepthTest(true);
     rd.setViewport(0, 0, WIDTH, HEIGHT);
-
-    GLuint instanceVBO = 0;
-    glGenBuffers(1, &instanceVBO);
-    std::unordered_set<GLuint> instancedVAOs; // tracks which VAOs have instance attribs set up
 
     AppState state;
     Camera   camera;
@@ -324,27 +287,20 @@ int main() {
             if (nrm && nrm->isValid()) rd.bindTexture(*nrm, GL_TEXTURE1);
             else if (normalTex.isValid()) rd.bindTexture(normalTex, GL_TEXTURE1);
 
-            // Lazily augment this VAO with instance attrib pointers.
-            if (instancedVAOs.find(mesh->vao) == instancedVAOs.end()) {
-                setupInstanceAttribs(mesh->vao, instanceVBO);
-                instancedVAOs.insert(mesh->vao);
-            }
-
             instances.clear();
             for (auto* o : grpObjs) {
                 InstanceData d;
                 memcpy(d.model, glm::value_ptr(o->transform), 64);
                 glm::mat3 nm = glm::mat3(glm::transpose(glm::inverse(o->transform)));
                 memcpy(d.normalMat, glm::value_ptr(nm), 36);
-                d.tileSize = o->texTile;
+                d.tileSize        = o->texTile;
+                d.diffuseColor[0] = o->diffuseColor.r;
+                d.diffuseColor[1] = o->diffuseColor.g;
+                d.diffuseColor[2] = o->diffuseColor.b;
+                d.useVertexColor  = o->useVertexColor ? 1.0f : 0.0f;
                 instances.push_back(d);
             }
-
-            glBindBuffer(GL_ARRAY_BUFFER, instanceVBO);
-            glBufferData(GL_ARRAY_BUFFER,
-                         (GLsizeiptr)(instances.size() * sizeof(InstanceData)),
-                         instances.data(), GL_DYNAMIC_DRAW);
-            rd.drawMeshInstanced(*mesh, (GLsizei)instances.size());
+            rd.drawInstanced(*mesh, instances);
         }
 
         if (state.debugMode) rd.setPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -354,8 +310,6 @@ int main() {
 
         glfwSwapBuffers(win);
     }
-
-    glDeleteBuffers(1, &instanceVBO);
 
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();

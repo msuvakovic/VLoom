@@ -19,9 +19,11 @@ struct SceneObject {
     glm::vec3   pos      = glm::vec3(0.0f);
     glm::vec3   rot      = glm::vec3(0.0f); // Euler degrees, YXZ order
     glm::vec3   scale    = glm::vec3(1.0f);
-    float       texTile   = 1.0f;
-    bool        collidable = true;
-    glm::mat4   transform = glm::mat4(1.0f);
+    glm::vec3   diffuseColor  = glm::vec3(1.0f); // flat-color override (useVertexColor = true)
+    float       texTile       = 1.0f;
+    bool        collidable    = true;
+    bool        useVertexColor = false;          // skip texture, use diffuseColor instead
+    glm::mat4   transform     = glm::mat4(1.0f);
 
     SceneObject() = default;
     SceneObject(const SceneObject&)            = default; // shallow-copy safe: all pointers are non-owning

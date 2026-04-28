@@ -5,6 +5,8 @@ in vec3  vModelPos;
 in vec2  vUV;
 in float vTileSize;
 in mat3  vNormalMat;
+in vec3  vDiffuseColor;
+in float vUseVertexColor;
 noperspective in vec2 vUV_Affine;
 out vec4 FragColor;
 uniform sampler2D uTex;
@@ -65,13 +67,15 @@ void main() {
         }
     }
 
+    vec3 baseColor = (vUseVertexColor > 0.5) ? vDiffuseColor : texColor.rgb;
+
     vec3  lightDir    = normalize(u_LightPos - vFragPos);
     float dist        = length(u_LightPos - vFragPos);
     float attenuation = 1.0 / (1.0 + 0.14 * dist + 0.07 * dist * dist);
     float diff        = max(dot(N, lightDir), 0.0);
 
-    vec3 ambient  = texColor.rgb * 0.15;
-    vec3 diffuse  = texColor.rgb * diff * attenuation * u_LightStrength;
+    vec3 ambient  = baseColor * 0.15;
+    vec3 diffuse  = baseColor * diff * attenuation * u_LightStrength;
 
     FragColor = vec4(clamp(ambient + diffuse, 0.0, 1.0), 1.0);
 }

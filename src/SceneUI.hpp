@@ -10,8 +10,8 @@
 #include "Dialogs.hpp"
 
 // ── SceneUI ───────────────────────────────────────────────────────────────────
-// Owns the FPS overlay + Scene ImGui window. Call init() once after
-// ImGui::CreateContext(), then draw() every frame.
+// Owns the main menu bar, FPS overlay, and Scene ImGui window.
+// Call init() once after ImGui::CreateContext(), then draw() every frame.
 class SceneUI {
 public:
     void init(const ImGuiStyle& baseStyle) { defaultStyle_ = baseStyle; }
@@ -21,7 +21,7 @@ public:
               bool& useNormalMap,
               bool& noclip,
               const std::filesystem::path& exeDir,
-              MeshCache&  meshCache,
+              MeshCache&   meshCache,
               TextureCache& texCache,
               SceneObject& platform,
               std::vector<SceneObject>& objects,
@@ -30,103 +30,109 @@ public:
     {
         if (cursorLocked) return;
 
-        // ── FPS overlay ──────────────────────────────────────────────────────
-        ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.55f);
-        ImGui::Begin("##fps", nullptr,
-            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-            ImGuiWindowFlags_NoInputs     | ImGuiWindowFlags_NoNav |
-            ImGuiWindowFlags_NoMove       | ImGuiWindowFlags_NoBringToFrontOnFocus);
-        ImGui::Text("FPS: %.1f  (%.2f ms)", ImGui::GetIO().Framerate,
-                                             1000.0f / ImGui::GetIO().Framerate);
-        ImGui::End();
+        const ImGuiIO& io = ImGui::GetIO();
 
-        // ── Scene window ─────────────────────────────────────────────────────
-        ImGui::Begin("Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+        // ── Main menu bar ─────────────────────────────────────────────────────
+        float menuBarHeight = 0.0f;
+        if (ImGui::BeginMainMenuBar()) {
+            menuBarHeight = ImGui::GetWindowSize().y;
 
-        ImGui::Text("UI Scale:");
-        ImGui::SameLine();
-        if (ImGui::Button(kScaleNames[scaleIdx_])) {
-            scaleIdx_ = (scaleIdx_ + 1) % 3;
-            ImGui::GetStyle() = defaultStyle_;
-            ImGui::GetStyle().ScaleAllSizes(kScales[scaleIdx_]);
-            ImGui::GetIO().FontGlobalScale = kScales[scaleIdx_];
+            // File ------------------------------------------------------------
+            if (ImGui::BeginMenu("File")) {
+                if (ImGui::MenuItem("New Scene")) {
+                    editor_.undoObjects_ = objects;
+                    editor_.hasUndo_     = true;
+                    objects.clear();
+                    editor_.selectedIdx_     = -1;
+                    editor_.editingLabelIdx_ = -1;
+                    spawnPos = glm::vec3(0.0f);
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Save Scene")) save_.open();
+                if (ImGui::MenuItem("Load Scene")) load_.open();
+                ImGui::EndMenu();
+            }
+
+            // Edit ------------------------------------------------------------
+            if (ImGui::BeginMenu("Edit")) {
+                if (ImGui::MenuItem("Undo", "Ctrl+Z", false, editor_.hasUndo_))
+                    doUndo(objects);
+                ImGui::Separator();
+                bool hasSel = editor_.selectedIdx_ >= 0 &&
+                              editor_.selectedIdx_ < (int)objects.size();
+                if (ImGui::MenuItem("Copy",  "Ctrl+C", false, hasSel))
+                    doCopy(objects);
+                if (ImGui::MenuItem("Paste", "Ctrl+V", false, clipboardValid_))
+                    doPaste(objects, meshCache, texCache, exeDir);
+                ImGui::EndMenu();
+            }
+
+            // View ------------------------------------------------------------
+            if (ImGui::BeginMenu("View")) {
+                ImGui::MenuItem("FPS Counter",           nullptr, &showFps_);
+                ImGui::Separator();
+                ImGui::MenuItem("Retro Texture Warp",   nullptr, &useAffineMapping);
+                ImGui::MenuItem("Normal Mapping",        nullptr, &useNormalMap);
+                ImGui::MenuItem("Noclip (Q/E up/down)", nullptr, &noclip);
+                ImGui::Separator();
+                if (ImGui::BeginMenu("UI Scale")) {
+                    for (int i = 0; i < 3; i++) {
+                        if (ImGui::MenuItem(kScaleNames[i], nullptr, scaleIdx_ == i)) {
+                            scaleIdx_ = i;
+                            ImGui::GetStyle() = defaultStyle_;
+                            ImGui::GetStyle().ScaleAllSizes(kScales[i]);
+                            ImGui::GetIO().FontGlobalScale = kScales[i];
+                        }
+                    }
+                    ImGui::EndMenu();
+                }
+                ImGui::EndMenu();
+            }
+
+            ImGui::EndMainMenuBar();
         }
 
-        ImGui::Separator();
-        ImGui::Checkbox("Retro Texture Warp", &useAffineMapping);
-        ImGui::Checkbox("Normal Mapping",     &useNormalMap);
-        ImGui::Checkbox("Noclip (Q/E up/down)", &noclip);
+        // ── FPS overlay ───────────────────────────────────────────────────────
+        if (showFps_) {
+            ImGui::SetNextWindowPos(ImVec2(10, menuBarHeight + 10), ImGuiCond_Always);
+            ImGui::SetNextWindowBgAlpha(0.55f);
+            ImGui::Begin("##fps", nullptr,
+                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                ImGuiWindowFlags_NoInputs     | ImGuiWindowFlags_NoNav |
+                ImGuiWindowFlags_NoMove       | ImGuiWindowFlags_NoBringToFrontOnFocus);
+            ImGui::Text("FPS: %.1f  (%.2f ms)", io.Framerate, 1000.0f / io.Framerate);
+            ImGui::End();
+        }
 
-        ImGui::Separator();
-        ImGui::Text("Scene");
-        ImGui::Separator();
-        if (ImGui::Button("Save Scene")) save_.open();
-        ImGui::SameLine();
-        if (ImGui::Button("Load Scene")) load_.open();
+        // ── Scene window ──────────────────────────────────────────────────────
+        ImGui::Begin("Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+
         if (!load_.error.empty())
             ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", load_.error.c_str());
 
         save_.draw(platform, objects, spawnPos, exeDir);
         load_.draw(meshCache, texCache, platform, objects, pendingSpawn, hasPendingSpawn, exeDir);
 
-        ImGui::Spacing();
         if (ImGui::Button("Set Spawn")) spawn_.open(spawnPos);
         if (spawn_.draw(spawnPos, playerPos)) {
             pendingSpawn    = spawnPos;
             hasPendingSpawn = true;
         }
-
-        ImGui::Spacing();
+        ImGui::SameLine();
         if (ImGui::Button("Add Object")) add_.open();
         add_.draw(meshCache, texCache, objects, editor_.undoObjects_, editor_.hasUndo_, playerPos, exeDir);
 
         ImGui::Separator();
         editor_.draw(platform, objects, texCache, exeDir);
 
-        // ── Ctrl+C / Ctrl+V — copy/paste selected object ─────────────────────
-        const ImGuiIO& io = ImGui::GetIO();
+        // ── Keyboard shortcuts ─────────────────────────────────────────────────
         if (!io.WantTextInput) {
-            int sel = editor_.selectedIdx_;
-            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) {
-                if (sel >= 0 && sel < (int)objects.size()) {
-                    auto& src  = objects[sel];
-                    clipboard_ = { src.meshPath, src.texPath, src.label, src.groupName,
-                                   src.pos, src.rot, src.scale, src.texTile, src.collidable };
-                    clipboardValid_ = true;
-                }
-            }
-            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false) && editor_.hasUndo_) {
-                objects          = std::move(editor_.undoObjects_);
-                editor_.hasUndo_ = false;
-                editor_.selectedIdx_     = -1;
-                editor_.editingLabelIdx_ = -1;
-            }
-            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && clipboardValid_) {
-                editor_.undoObjects_ = objects;
-                editor_.hasUndo_     = true;
-                SceneObject obj;
-                obj.meshPath   = clipboard_.meshPath;
-                obj.texPath    = clipboard_.texPath;
-                obj.mesh       = &meshCache.get((exeDir / obj.meshPath).string());
-                obj.tex        = &texCache.get((exeDir / obj.texPath).string());
-                obj.pos        = clipboard_.pos;
-                obj.rot        = clipboard_.rot;
-                obj.scale      = clipboard_.scale;
-                obj.texTile    = clipboard_.texTile;
-                obj.collidable = clipboard_.collidable;
-                obj.groupName  = clipboard_.groupName;
-                std::string base = clipboard_.label;
-                obj.label = base;
-                int suffix = 2; bool clash;
-                do {
-                    clash = false;
-                    for (auto& e : objects) if (e.label == obj.label) { clash = true; break; }
-                    if (clash) obj.label = base + " " + std::to_string(suffix++);
-                } while (clash);
-                obj.rebuildTransform();
-                objects.push_back(std::move(obj));
-            }
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false))
+                doCopy(objects);
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false) && editor_.hasUndo_)
+                doUndo(objects);
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && clipboardValid_)
+                doPaste(objects, meshCache, texCache, exeDir);
         }
 
         ImGui::End();
@@ -138,11 +144,75 @@ public:
     bool      hasPendingSpawn = false;
 
 private:
+    // ── Clipboard actions (shared by menu items and keyboard shortcuts) ────────
+    void doCopy(const std::vector<SceneObject>& objects) {
+        int sel = editor_.selectedIdx_;
+        if (sel < 0 || sel >= (int)objects.size()) return;
+        auto& src             = objects[sel];
+        clipboard_.meshPath       = src.meshPath;
+        clipboard_.texPath        = src.texPath;
+        clipboard_.label          = src.label;
+        clipboard_.groupName      = src.groupName;
+        clipboard_.pos            = src.pos;
+        clipboard_.rot            = src.rot;
+        clipboard_.scale          = src.scale;
+        clipboard_.normalTexPath  = src.normalTexPath;
+        clipboard_.diffuseColor   = src.diffuseColor;
+        clipboard_.texTile        = src.texTile;
+        clipboard_.collidable     = src.collidable;
+        clipboard_.useVertexColor = src.useVertexColor;
+        clipboardValid_ = true;
+    }
+
+    void doUndo(std::vector<SceneObject>& objects) {
+        objects                  = std::move(editor_.undoObjects_);
+        editor_.hasUndo_         = false;
+        editor_.selectedIdx_     = -1;
+        editor_.editingLabelIdx_ = -1;
+    }
+
+    void doPaste(std::vector<SceneObject>& objects,
+                 MeshCache& meshCache, TextureCache& texCache,
+                 const std::filesystem::path& exeDir)
+    {
+        if (!clipboardValid_) return;
+        editor_.undoObjects_ = objects;
+        editor_.hasUndo_     = true;
+        SceneObject obj;
+        obj.meshPath   = clipboard_.meshPath;
+        obj.texPath    = clipboard_.texPath;
+        obj.mesh       = &meshCache.get((exeDir / obj.meshPath).string());
+        obj.tex        = &texCache.get((exeDir / obj.texPath).string());
+        obj.pos        = clipboard_.pos;
+        obj.rot        = clipboard_.rot;
+        obj.scale      = clipboard_.scale;
+        obj.normalTexPath  = clipboard_.normalTexPath;
+        if (!obj.normalTexPath.empty())
+            obj.normalTex = &texCache.get((exeDir / obj.normalTexPath).string());
+        obj.texTile        = clipboard_.texTile;
+        obj.collidable     = clipboard_.collidable;
+        obj.useVertexColor = clipboard_.useVertexColor;
+        obj.diffuseColor   = clipboard_.diffuseColor;
+        obj.groupName      = clipboard_.groupName;
+        std::string base = clipboard_.label;
+        obj.label = base;
+        int suffix = 2; bool clash;
+        do {
+            clash = false;
+            for (auto& e : objects) if (e.label == obj.label) { clash = true; break; }
+            if (clash) obj.label = base + " " + std::to_string(suffix++);
+        } while (clash);
+        obj.rebuildTransform();
+        objects.push_back(std::move(obj));
+    }
+
     struct Clipboard {
-        std::string meshPath, texPath, label, groupName;
+        std::string meshPath, texPath, normalTexPath, label, groupName;
         glm::vec3   pos{}, rot{}, scale{1.0f};
-        float       texTile    = 1.0f;
-        bool        collidable = true;
+        glm::vec3   diffuseColor{1.0f};
+        float       texTile        = 1.0f;
+        bool        collidable     = true;
+        bool        useVertexColor = false;
     };
 
     SceneEditor editor_;
@@ -152,6 +222,7 @@ private:
     SpawnDialog spawn_;
     ImGuiStyle  defaultStyle_;
     int         scaleIdx_      = 0;
+    bool        showFps_       = true;
     Clipboard   clipboard_;
     bool        clipboardValid_ = false;
 

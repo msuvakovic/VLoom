@@ -45,6 +45,8 @@ inline bool save(const std::string& filePath,
         f << "scale=" << obj.scale.x << ' ' << obj.scale.y << ' ' << obj.scale.z << '\n';
         f << "tile="       << obj.texTile            << '\n';
         f << "collidable=" << (obj.collidable ? 1 : 0) << '\n';
+        f << "flatColor="  << (obj.useVertexColor ? 1 : 0) << '\n';
+        f << "diffuse="    << obj.diffuseColor.r << ' ' << obj.diffuseColor.g << ' ' << obj.diffuseColor.b << '\n';
         f << "normalTex="  << obj.normalTexPath       << '\n';
         f << "group="      << obj.groupName           << '\n';
         f << '\n';
@@ -74,9 +76,11 @@ inline bool load(const std::string& filePath,
     struct Pending {
         std::string label, meshPath, texPath, normalTexPath, groupName;
         glm::vec3 pos{0.0f}, rot{0.0f}, scale{1.0f};
+        glm::vec3 diffuseColor{1.0f};
         float tile = 1.0f;
-        bool collidable = true;
-        bool active = false;
+        bool collidable    = true;
+        bool useVertexColor = false;
+        bool active     = false;
         bool isPlatform = false;
     } cur;
 
@@ -96,9 +100,11 @@ inline bool load(const std::string& filePath,
         obj.pos     = cur.pos;
         obj.rot     = cur.rot;
         obj.scale   = cur.scale;
-        obj.texTile    = cur.tile;
-        obj.collidable = cur.collidable;
-        obj.groupName  = cur.groupName;
+        obj.texTile        = cur.tile;
+        obj.collidable     = cur.collidable;
+        obj.useVertexColor = cur.useVertexColor;
+        obj.diffuseColor   = cur.diffuseColor;
+        obj.groupName      = cur.groupName;
         obj.rebuildTransform();
         if (cur.isPlatform) platform = std::move(obj);
         else                objects.push_back(std::move(obj));
@@ -133,9 +139,11 @@ inline bool load(const std::string& filePath,
         else if (key == "pos")   { std::istringstream ss(val); ss >> cur.pos.x   >> cur.pos.y   >> cur.pos.z;   }
         else if (key == "rot")   { std::istringstream ss(val); ss >> cur.rot.x   >> cur.rot.y   >> cur.rot.z;   }
         else if (key == "scale")     { std::istringstream ss(val); ss >> cur.scale.x >> cur.scale.y >> cur.scale.z; }
-        else if (key == "collidable") { cur.collidable = (std::stoi(val) != 0); }
-        else if (key == "normalTex")  { cur.normalTexPath = val; }
-        else if (key == "group")      { cur.groupName    = val; }
+        else if (key == "collidable")  { cur.collidable     = (std::stoi(val) != 0); }
+        else if (key == "flatColor")   { cur.useVertexColor = (std::stoi(val) != 0); }
+        else if (key == "diffuse")     { std::istringstream ss(val); ss >> cur.diffuseColor.r >> cur.diffuseColor.g >> cur.diffuseColor.b; }
+        else if (key == "normalTex")   { cur.normalTexPath = val; }
+        else if (key == "group")       { cur.groupName     = val; }
     }
     flush(); // last object
 

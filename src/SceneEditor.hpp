@@ -1,5 +1,7 @@
 #pragma once
 #include <imgui.h>
+#include <glm/gtc/type_ptr.hpp>
+#include "EditorWidgets.hpp"
 #include <vector>
 #include <map>
 #include <cstring>
@@ -46,41 +48,31 @@ struct SceneEditor {
                 ImGui::TreePop();
             }
             if (ImGui::TreeNode("Texture")) {
+                ImGui::Checkbox("Flat Color", &platform.useVertexColor);
+                if (platform.useVertexColor) {
+                    ImGui::SameLine();
+                    ImGui::ColorEdit3("##diffuse", glm::value_ptr(platform.diffuseColor),
+                                      ImGuiColorEditFlags_NoInputs);
+                }
                 ImGui::DragFloat("Tile##tex", &platform.texTile, 0.1f, 0.01f, 64.0f);
                 ImGui::Text("Color: %s", platform.texPath.empty() ? "(none)" : platform.texPath.c_str());
                 ImGui::BeginChild("##ptexswap", ImVec2(0.0f, 80.0f), true);
-                try {
-                    for (auto& entry : std::filesystem::directory_iterator(exeDir)) {
-                        auto ext = entry.path().extension().string();
-                        if (ext == ".jpg" || ext == ".jpeg" || ext == ".png") {
-                            std::string fname = entry.path().filename().string();
-                            bool isCurrent = (fname == platform.texPath);
-                            if (ImGui::Selectable(fname.c_str(), isCurrent)) {
-                                platform.texPath = fname;
-                                platform.tex = &texCache.get((exeDir / fname).string());
-                            }
-                        }
-                    }
-                } catch (...) {}
+                fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, platform.texPath,
+                    [&](const std::string& fname) {
+                        platform.texPath = fname;
+                        platform.tex = &texCache.get((exeDir / fname).string());
+                    });
                 ImGui::EndChild();
                 ImGui::Spacing();
                 ImGui::Text("Normal Map: %s", platform.normalTexPath.empty() ? "(default)" : platform.normalTexPath.c_str());
                 ImGui::BeginChild("##pnormswap", ImVec2(0.0f, 80.0f), true);
                 if (ImGui::Selectable("(default)", platform.normalTexPath.empty()))
                     { platform.normalTexPath.clear(); platform.normalTex = nullptr; }
-                try {
-                    for (auto& entry : std::filesystem::directory_iterator(exeDir)) {
-                        auto ext = entry.path().extension().string();
-                        if (ext == ".jpg" || ext == ".jpeg" || ext == ".png") {
-                            std::string fname = entry.path().filename().string();
-                            bool isCurrent = (fname == platform.normalTexPath);
-                            if (ImGui::Selectable(fname.c_str(), isCurrent)) {
-                                platform.normalTexPath = fname;
-                                platform.normalTex = &texCache.get((exeDir / fname).string());
-                            }
-                        }
-                    }
-                } catch (...) {}
+                fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, platform.normalTexPath,
+                    [&](const std::string& fname) {
+                        platform.normalTexPath = fname;
+                        platform.normalTex = &texCache.get((exeDir / fname).string());
+                    });
                 ImGui::EndChild();
                 ImGui::TreePop();
             }
@@ -255,41 +247,31 @@ private:
                     ImGui::TreePop();
                 }
                 if (ImGui::TreeNode("Texture")) {
+                    ImGui::Checkbox("Flat Color", &obj.useVertexColor);
+                    if (obj.useVertexColor) {
+                        ImGui::SameLine();
+                        ImGui::ColorEdit3("##diffuse", glm::value_ptr(obj.diffuseColor),
+                                          ImGuiColorEditFlags_NoInputs);
+                    }
                     ImGui::DragFloat("Tile##tex", &obj.texTile, 0.1f, 0.01f, 64.0f);
                     ImGui::Text("Color: %s", obj.texPath.empty() ? "(none)" : obj.texPath.c_str());
                     ImGui::BeginChild("##texswap", ImVec2(0.0f, 80.0f), true);
-                    try {
-                        for (auto& entry : std::filesystem::directory_iterator(exeDir)) {
-                            auto ext = entry.path().extension().string();
-                            if (ext == ".jpg" || ext == ".jpeg" || ext == ".png") {
-                                std::string fname = entry.path().filename().string();
-                                bool isCurrent = (fname == obj.texPath);
-                                if (ImGui::Selectable(fname.c_str(), isCurrent)) {
-                                    obj.texPath = fname;
-                                    obj.tex = &texCache.get((exeDir / fname).string());
-                                }
-                            }
-                        }
-                    } catch (...) {}
+                    fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, obj.texPath,
+                        [&](const std::string& fname) {
+                            obj.texPath = fname;
+                            obj.tex = &texCache.get((exeDir / fname).string());
+                        });
                     ImGui::EndChild();
                     ImGui::Spacing();
                     ImGui::Text("Normal Map: %s", obj.normalTexPath.empty() ? "(default)" : obj.normalTexPath.c_str());
                     ImGui::BeginChild("##normswap", ImVec2(0.0f, 80.0f), true);
                     if (ImGui::Selectable("(default)", obj.normalTexPath.empty()))
                         { obj.normalTexPath.clear(); obj.normalTex = nullptr; }
-                    try {
-                        for (auto& entry : std::filesystem::directory_iterator(exeDir)) {
-                            auto ext = entry.path().extension().string();
-                            if (ext == ".jpg" || ext == ".jpeg" || ext == ".png") {
-                                std::string fname = entry.path().filename().string();
-                                bool isCurrent = (fname == obj.normalTexPath);
-                                if (ImGui::Selectable(fname.c_str(), isCurrent)) {
-                                    obj.normalTexPath = fname;
-                                    obj.normalTex = &texCache.get((exeDir / fname).string());
-                                }
-                            }
-                        }
-                    } catch (...) {}
+                    fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, obj.normalTexPath,
+                        [&](const std::string& fname) {
+                            obj.normalTexPath = fname;
+                            obj.normalTex = &texCache.get((exeDir / fname).string());
+                        });
                     ImGui::EndChild();
                     ImGui::TreePop();
                 }
