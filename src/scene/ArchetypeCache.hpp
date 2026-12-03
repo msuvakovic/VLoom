@@ -107,11 +107,11 @@ public:
         for (auto& l : lines) {
             std::string body = l, comment;
             if (auto h = body.find(" #"); h != std::string::npos) { comment = body.substr(h); body.erase(h); }
-            std::string t = trim_(body);
+            std::string t = Parse::trim(body);
             if (t.empty() || t[0] == '#') continue;
             auto eq = t.find('=');
             if (eq == std::string::npos) continue;
-            auto it = pending.find(trim_(t.substr(0, eq)));
+            auto it = pending.find(Parse::trim(t.substr(0, eq)));
             if (it == pending.end()) continue;
             l = it->first + "=" + it->second + comment;
             pending.erase(it);
@@ -170,31 +170,11 @@ private:
         errors_.push_back(msg);
     }
 
-    static std::string trim_(const std::string& s) {
-        size_t b = s.find_first_not_of(" \t\r");
-        if (b == std::string::npos) return "";
-        size_t e = s.find_last_not_of(" \t\r");
-        return s.substr(b, e - b + 1);
-    }
-    static glm::vec3 vec3_(const std::string& v) {
-        glm::vec3 r(0.0f);
-        std::istringstream ss(v);
-        ss >> r.x >> r.y >> r.z;
-        return r;
-    }
-    static float float_(const std::string& v) {
-        std::istringstream ss(v);
-        float f = 0.0f;
-        ss >> f;
-        return f;
-    }
-
     void parseInto_(Archetype& a) {
         std::ifstream f(dir_ / (a.name + ".arch"));
         if (!f) { error_("missing file " + a.name + ".arch"); return; }
         a.found = true;
 
-        namespace AF = ArchField;
         SceneObject& v = a.values;
         std::string line;
         int lineNo = 0;
@@ -202,41 +182,27 @@ private:
             ++lineNo;
             // Strip comments: whole-line '#', or " #..." after a value.
             if (auto h = line.find(" #"); h != std::string::npos) line.erase(h);
-            line = trim_(line);
+            line = Parse::trim(line);
             if (line.empty() || line[0] == '#') continue;
             auto eq = line.find('=');
             if (eq == std::string::npos) {
                 error_(a.name + ".arch:" + std::to_string(lineNo) + ": expected key=value");
                 continue;
             }
-            std::string key = trim_(line.substr(0, eq));
-            std::string val = trim_(line.substr(eq + 1));
+            std::string key = Parse::trim(line.substr(0, eq));
+            std::string val = Parse::trim(line.substr(eq + 1));
 
             if (key.rfind("var.", 0) == 0 && key.size() > 4) { a.vars[key.substr(4)] = val; continue; }
 
-            if      (key == "parent")     { a.parentName = val; }
-            else if (key == "type")       { v.type = (val == "light") ? SceneObject::Type::PointLight
-                                                                      : SceneObject::Type::Mesh;
-                                            a.defined |= AF::Type; }
-            else if (key == "mesh")       { v.meshPath = val;
-                                            v.mesh = &meshes_.get((dir_ / val).string());
-                                            if (!v.mesh->vao) error_(a.name + ".arch: mesh not found: " + val);
-                                            a.defined |= AF::Mesh; }
-            else if (key == "tex")        { v.texPath = val;
-                                            v.tex = val.empty() ? nullptr : &textures_.get((dir_ / val).string());
-                                            a.defined |= AF::Tex; }
-            else if (key == "normalTex")  { v.normalTexPath = val;
-                                            v.normalTex = val.empty() ? nullptr : &textures_.get((dir_ / val).string());
-                                            a.defined |= AF::NormalTex; }
-            else if (key == "rot")        { v.rot            = vec3_(val);  a.defined |= AF::Rot; }
-            else if (key == "scale")      { v.scale          = vec3_(val);  a.defined |= AF::Scale; }
-            else if (key == "tile")       { v.texTile        = float_(val); a.defined |= AF::Tile; }
-            else if (key == "collidable") { v.collidable     = (val == "1"); a.defined |= AF::Collidable; }
-            else if (key == "flatColor")  { v.useVertexColor = (val == "1"); a.defined |= AF::FlatColor; }
-            else if (key == "diffuse")    { v.diffuseColor   = vec3_(val);  a.defined |= AF::Diffuse; }
-            else if (key == "intensity")  { v.lightIntensity = float_(val); a.defined |= AF::Intensity; }
-            else error_(a.name + ".arch:" + std::to_string(lineNo) + ": unknown key '" + key + "'");
+            if (key == "parent") { a.parentName = val; continue; }
+            uint32_t bit = parseArchField(v, key, val);
+            if (bit) a.defined |= bit;
+            else     error_(a.name + ".arch:" + std::to_string(lineNo) + ": unknown key '" + key + "'");
         }
+
+        bindArchAssets(v, a.defined, meshes_, textures_, dir_);
+        if ((a.defined & ArchField::Mesh) && v.mesh && !v.mesh->vao)
+            error_(a.name + ".arch: mesh not found: " + v.meshPath);
     }
 
     // Load the parent (recursively) and link it, refusing links that would make

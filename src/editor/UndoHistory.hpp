@@ -2,6 +2,7 @@
 #include <deque>
 #include <vector>
 #include "scene/SceneObject.hpp"
+#include "scene/Archetype.hpp"
 
 // ── UndoHistory ───────────────────────────────────────────────────────────────
 // Multi-level undo/redo of the whole `objects` vector, driven by change
@@ -57,17 +58,14 @@ private:
     Scene settled_;
     bool  initialized_ = false;
 
-    // Field-by-field compare of everything the editor can change.
-    // `transform` is derived from pos/rot/scale; mesh/tex pointers follow their paths.
+    // Everything the editor can change: the per-instance fields here, plus every
+    // archetype-controlled field via diffArchFields (the shared field table), so a
+    // new field is covered automatically. `transform` derives from pos/rot/scale;
+    // mesh/tex pointers follow their paths.
     static bool sameObj(const SceneObject& a, const SceneObject& b) {
-        return a.id == b.id && a.archetypeName == b.archetypeName &&
-               a.overrideMask == b.overrideMask && a.type == b.type && a.label == b.label && a.groupName == b.groupName &&
-               a.meshPath == b.meshPath && a.texPath == b.texPath &&
-               a.normalTexPath == b.normalTexPath &&
-               a.pos == b.pos && a.rot == b.rot && a.scale == b.scale &&
-               a.diffuseColor == b.diffuseColor && a.texTile == b.texTile &&
-               a.lightIntensity == b.lightIntensity && a.collidable == b.collidable &&
-               a.useVertexColor == b.useVertexColor;
+        return a.id == b.id && a.label == b.label && a.groupName == b.groupName &&
+               a.pos == b.pos && a.archetypeName == b.archetypeName &&
+               a.overrideMask == b.overrideMask && diffArchFields(a, b) == 0;
     }
     static bool sameScene(const Scene& a, const Scene& b) {
         if (a.size() != b.size()) return false;

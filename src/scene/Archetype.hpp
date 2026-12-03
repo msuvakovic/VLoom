@@ -4,7 +4,11 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <filesystem>
 #include "scene/SceneObject.hpp"
+#include "scene/ParseUtil.hpp"
+#include "render/MeshCache.hpp"
+#include "render/TextureCache.hpp"
 
 // ── Archetypes ────────────────────────────────────────────────────────────────
 // Data-driven object types with single inheritance (like Unity prefab variants /
@@ -79,10 +83,15 @@ struct Archetype {
     }
 };
 
-// Copy the fields selected by `mask` from `src` to `dst`. This and diffArchFields
-// below are the lists of archetype-controlled fields; when adding a field, add a
-// branch to both, an ArchField bit, the parser key in ArchetypeCache, the scene
-// key in SceneSerializer, and the field to UndoHistory::sameObj.
+// ── The field table ──────────────────────────────────────────────────────────
+// Every archetype-controlled field appears in exactly these places, all in this
+// file: an ArchField bit, kArchFields (bit → file key), copyArchFields,
+// diffArchFields, formatArchField, parseArchField, and bindArchAssets if it names
+// an asset. Scene files, .arch files, undo, overrides and the editor's Apply /
+// Create all go through these functions. (Editor only: add a revertButton_ next
+// to the field's widget in SceneEditor.)
+
+// Copy the fields selected by `mask` from `src` to `dst`.
 inline void copyArchFields(SceneObject& dst, const SceneObject& src, uint32_t mask) {
     namespace AF = ArchField;
     if (mask & AF::Type)       dst.type           = src.type;
@@ -192,4 +201,37 @@ inline uint32_t archetypeFieldsFor(const SceneObject& o) {
     if (o.type == SceneObject::Type::PointLight)
         m &= ArchField::Type | ArchField::Diffuse | ArchField::Intensity;
     return m;
+}
+
+// Parse one `key=value` line into `o` if `key` is an archetype field. Returns the
+// field's bit, or 0 if `key` isn't a field (caller handles id/label/pos/etc.).
+// Asset fields only set the path; call bindArchAssets() afterwards.
+inline uint32_t parseArchField(SceneObject& o, const std::string& key, const std::string& val) {
+    namespace AF = ArchField;
+    if (key == "type")       { o.type = (val == "light") ? SceneObject::Type::PointLight
+                                                         : SceneObject::Type::Mesh;  return AF::Type; }
+    if (key == "mesh")       { o.meshPath       = val;                 return AF::Mesh; }
+    if (key == "tex")        { o.texPath        = val;                 return AF::Tex; }
+    if (key == "normalTex")  { o.normalTexPath  = val;                 return AF::NormalTex; }
+    if (key == "rot")        { o.rot            = Parse::vec3(val);    return AF::Rot; }
+    if (key == "scale")      { o.scale          = Parse::vec3(val);    return AF::Scale; }
+    if (key == "tile")       { o.texTile        = Parse::f32(val);     return AF::Tile; }
+    if (key == "collidable") { o.collidable     = Parse::boolean(val); return AF::Collidable; }
+    if (key == "flatColor")  { o.useVertexColor = Parse::boolean(val); return AF::FlatColor; }
+    if (key == "diffuse")    { o.diffuseColor   = Parse::vec3(val);    return AF::Diffuse; }
+    if (key == "intensity")  { o.lightIntensity = Parse::f32(val);     return AF::Intensity; }
+    return 0;
+}
+
+// Resolve the asset paths named by `mask` into cache pointers (paths are relative
+// to `dir`, the exe dir). Empty paths clear the pointer.
+inline void bindArchAssets(SceneObject& o, uint32_t mask, MeshCache& meshes, TextureCache& textures,
+                           const std::filesystem::path& dir) {
+    namespace AF = ArchField;
+    if (mask & AF::Mesh)
+        o.mesh = o.meshPath.empty() ? nullptr : &meshes.get((dir / o.meshPath).string());
+    if (mask & AF::Tex)
+        o.tex = o.texPath.empty() ? nullptr : &textures.get((dir / o.texPath).string());
+    if (mask & AF::NormalTex)
+        o.normalTex = o.normalTexPath.empty() ? nullptr : &textures.get((dir / o.normalTexPath).string());
 }

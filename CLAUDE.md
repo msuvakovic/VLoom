@@ -15,7 +15,7 @@ Assets and shaders are copied to the build dir by CMake (`configure_file ... COP
 ## File structure
 ```
 src/                  # include root: #include "render/Mesh.hpp" etc. (CMake adds ${CMAKE_SOURCE_DIR}/src)
-  main.cpp            # Window/GL init, GLFW callbacks, ImGui, main loop; exeDir()/exePath() helpers
+  main.cpp            # Window/GL init, GLFW callbacks, ImGui, main loop; findExeDir() (called once → `exeDir`), exePath(dir, rel)
   render/             # GPU + asset loading — knows nothing about scenes, gameplay, or the editor
     Shader.hpp        # Shader class: fromFiles(), move-only RAII
     Mesh.hpp          # Mesh class: static load() via Assimp, draw(), AABB bounds, defaultDiffuse, CPU tris for picking, move-only
@@ -30,7 +30,8 @@ src/                  # include root: #include "render/Mesh.hpp" etc. (CMake add
     SceneSerializer.hpp # SceneSerializer: save/load vector<SceneObject> to/from INI-style scene.txt
     Archetype.hpp     # Archetype struct, ArchField bits, copyArchFields() (the one field list), archetypeDefaults(), resolve(), resolveInstancesOf()
     ArchetypeCache.hpp # ArchetypeCache: loads <name>.arch once (std::map, stable refs), recursive parents, cycle cutting, reload(), available(), errors()
-    ObjectIds.hpp     # IdAllocator: stable never-reused object IDs; ensure() assigns/repairs per frame; indexOfId()
+    ParseUtil.hpp     # Parse::u32/f32/vec3/boolean/trim — lenient (never throw), shared by scene + .arch parsing
+    ObjectIds.hpp     # IdAllocator: stable never-reused object IDs; ensure() assigns/repairs per frame; indexOfId(); uniqueLabel()
     DefaultGround.hpp # makeDefaultGround(): the starter ground tile as a regular SceneObject (startup + File → New Scene)
   game/               # Runtime play (future: scripting)
     Player.hpp        # Player: WASD+jump+gravity+collision, noclip, eyePosition(), update()
@@ -81,8 +82,8 @@ toolchain-mingw.cmake
 ## Key architecture decisions
 
 ### Shader
-- Source-string constructor + `static Shader::fromFiles(vertPath, fragPath)`
-- `readFile()` uses `std::ifstream` + `rdbuf()`; prints error and returns `""` if file missing
+- Source-string constructor + `static Shader::fromFiles(vertPath, fragPath)`. Move ctor + move assignment.
+- **Fails loudly:** compile errors (with stage name) and **link errors** are printed and leave `id = 0`; `isValid()` reports it. A missing/empty shader file → `readFile` prints the path and `fromFiles` returns an invalid shader. `main.cpp` exits with "Fatal: default shader failed…" instead of rendering black.
 
 ### Mesh
 - Move-only (no copy). `static Mesh::load(path)` factory.
@@ -103,7 +104,8 @@ toolchain-mingw.cmake
 - Cache invalidation note: external GL state changes will desync the cache. Only use within the controlled main loop.
 
 ### Texture
-- Move-only RAII. `static Texture::load(path)` via stb_image (y-flip on).
+- Move-only RAII. `static Texture::load(path)` via stb_image (y-flip on). **Always loads as RGBA** (`stbi_load(..., 4)`, `GL_RGBA8`): grayscale images would otherwise overrun the buffer when read as RGB, and RGB rows not a multiple of 4 bytes would skew under the default `GL_UNPACK_ALIGNMENT`.
+- `static Texture::solid(r,g,b[,a])` — 1×1 texture. `main.cpp` keeps `whiteTex` and binds it for any draw group whose color texture is missing/invalid (previously such objects showed the previous group's texture).
 - `isValid()` checks `id != 0`. Binding is handled exclusively by `RenderDevice::bindTexture()`.
 
 ### TextureCache
@@ -143,7 +145,7 @@ toolchain-mingw.cmake
 - **Undo caveat:** `.arch` file writes are not undoable. The object-side change (e.g. plain → instance) is. Undoing after Apply restores the old field values, which now differ from the updated archetype and therefore show up as overrides.
 - `ArchField` bits: `Type` (archetype-only, never overridable), `Mesh`, `Tex`, `NormalTex`, `Rot`, `Scale`, `Tile`, `Collidable`, `FlatColor`, `Diffuse`, `Intensity`; `All`, `Overridable = All & ~Type`. Per-instance-only fields (`id`, `label`, `groupName`, `pos`) have no bit. Use `namespace AF = ArchField;` locally — **never `using namespace ArchField`** (its `Mesh` bit clashes with the `Mesh` class).
 - `Archetype`: `name` (file stem), `parentName`, non-owning `parent`, `found`, `defined` (bits this file sets), `values` (a `SceneObject` used as field storage), `vars` (this file's `var.*`). `findVar(key)` walks up the chain; `allVars()` merges root→leaf (child wins).
-- **`copyArchFields(dst, src, mask)` and `diffArchFields(a, b)` are the lists of archetype-controlled fields**, with `kArchFields[]` (bit → file key, canonical order) and `formatArchField(obj, bit)` (value text). Adding a field = new `ArchField` bit + branch in `copyArchFields`/`diffArchFields`/`formatArchField` + entry in `kArchFields` + parser key in `ArchetypeCache::parseInto_` + save/load key in `SceneSerializer` + `UndoHistory::sameObj` + a `revertButton_` next to its widget.
+- **The field table lives entirely in `Archetype.hpp`:** `ArchField` bits, `kArchFields[]` (bit → file key, canonical order), `copyArchFields`, `diffArchFields`, `formatArchField` (value → text), `parseArchField(obj, key, val)` (text → value, returns the bit or 0), `bindArchAssets(obj, mask, meshCache, texCache, dir)` (paths → cache pointers). Both `.arch` parsing (`ArchetypeCache::parseInto_`) and scene save/load (`SceneSerializer`) go through these; `UndoHistory::sameObj` uses `diffArchFields`. **Adding a field = a bit + a `kArchFields` entry + one branch in each of copy/diff/format/parse (+ `bindArchAssets` if it's an asset) — all in `Archetype.hpp`** — plus a `revertButton_` next to its widget in `SceneEditor`.
 - **Override tracking = change detection.** `syncOverrides(objects)` runs every frame in `SceneUI::drawViewport()` (before `ids_.ensure` and `history_.track`): for each instance, `overrideMask = diffArchFields(obj, archetypeDefaults(arch)) & Overridable` (defaults memoized per archetype per call). A field is overridden exactly when its value differs from the inherited one — any edit path (Scene window, gizmo rotate/scale, texture pick) marks it; setting it back to the inherited value un-overrides it. `pos` is never an override (no bit).
 - `archetypeDefaults(arch)`: engine defaults (`SceneObject{}`) then each archetype root→leaf. `resolve(obj)`: copies defaults into every field not in `obj.overrideMask` (Type always from archetype), then `rebuildTransform()`; no-op for plain objects. `resolveInstancesOf(objects, arch)` re-resolves instances of `arch` or any descendant.
 - `ArchetypeCache(meshCache, texCache, dir)`: `get(name)` inserts the map entry *before* parsing (stable ref; recursive parent loads that loop back find it), then links the parent. Cycle rule: a parent link that would loop back is refused (that archetype becomes a root) and an error is recorded; `parent=self` likewise. Missing file → `found=false` (resolves to engine defaults); missing parent → parent entry with `found=false`. `reload(name)` re-parses in place (pointers from instances/children stay valid) — caller then runs `resolveInstancesOf`. `available()` lists `*.arch` stems; `errors()` collects messages (also printed to stderr).
@@ -164,7 +166,7 @@ toolchain-mingw.cmake
 ### Dialogs
 - All dialog structs live in `Dialogs.hpp`. Convention: `void open(...)` sets a deferred `wantOpen_` flag; `draw()` calls `ImGui::OpenPopup` when the flag is set (so `open()` is safe to call from any ID-stack scope, e.g. the main menu bar) and returns `bool` true on confirm (SpawnDialog) or void (others). All four dialogs use this same deferred pattern.
 - `SaveDialog` — filename input, saves via `SceneSerializer::save`.
-- `LoadDialog` — scrollable `.txt` picker + filename input, loads via `SceneSerializer::load`, stores `error` string for caller to display.
+- `LoadDialog` — scrollable picker of **scene files only** (`.txt` files passing `SceneSerializer::isSceneFile`, list rebuilt once when the dialog opens, sorted) + filename input; loads via `SceneSerializer::load`, stores `error` string for caller to display (distinct messages for not found / not a scene).
 - `AddDialog` — mesh picker (`.fbx`/`.obj`), texture picker (`.jpg`/`.jpeg`/`.png`; defaults to `bricks_color.jpg`), label input (auto-filled from mesh stem). On add: auto-numbers duplicate labels, sets `obj.diffuseColor = obj.mesh->defaultDiffuse`, spawns at `playerPos` with `rot=(90,0,0)`.
 - `SpawnDialog` — DragFloat XYZ + "Use Player Position" shortcut; returns true on confirm.
 
@@ -190,7 +192,8 @@ toolchain-mingw.cmake
 - Fields per section: `id`, `label`, `mesh`, `tex`, `pos`, `rot`, `scale`, `tile`, `collidable`, `flatColor`, `diffuse`, `normalTex`, `group`.
 - Asset paths are basenames; resolved relative to the scene file's directory (= exe dir) on load.
 - Load clears `objects` and sets `spawnPos`. Missing `spawn=` leaves `spawnPos` unchanged. `nextId=` raises the allocator; objects without (or with malformed) `id=` get fresh IDs at the end of load (`ids.ensure`). All numbers parse leniently (`parseU32`/`parseF`/`parseVec3`/`parseBool` — no `std::stoi`/`stof`, malformed input → 0). Load parses fields straight into a `SceneObject` with a `seen` bitmask; for instances `overrideMask = seen & Overridable`, then `resolve()`. Missing archetype file → instance keeps its overrides and gets engine defaults for the rest (and still saves as `archetype=name`). Handles `\r\n` line endings.
-- Returns `bool` — `false` if file not found; caller checks `mesh->vao == 0` per object to detect missing FBX.
+- Returns `LoadResult::{Ok, NotFound, NotAScene}`. `isSceneFile(path)` (any `[object]`/`[platform]` line or top-level `spawn=`/`nextId=` in the first 200 lines) is checked **before** `objects.clear()`, so loading e.g. `CMakeCache.txt` leaves the scene untouched. Caller checks `mesh->vao == 0` per object to detect missing FBX.
+- Save writes `id`, `label`, `pos`, then the fields in mask `w` in `kArchFields` order via `formatArchField` (plain meshes: all mesh fields; plain lights: diffuse+intensity; instances: overrides only), then `group`. Load: non-field keys (`archetype`, `id`, `label`, `group`, `pos`) handled inline, everything else via `parseArchField` (unknown keys ignored), then `bindArchAssets(obj, seen, ...)`.
 
 ### TransformGizmo
 - Owned by `SceneUI` (`gizmo_`); drawn from `SceneUI::drawViewport(cursorLocked, view, proj, objects)`, called from `main.cpp` right after `sceneUI.draw()`. Acts on `editor_.selectedIdx_`.
@@ -203,7 +206,7 @@ toolchain-mingw.cmake
 - Owned by `SceneUI` (`history_`). Two `std::deque<vector<SceneObject>>` stacks, capped at `kMaxSteps = 100`; a new edit clears redo.
 - **Change detection, not explicit snapshots.** `track(objects, editInProgress)` runs once per frame at the end of `SceneUI::drawViewport()`. It keeps `settled_` (scene as of the last frame with no edit in progress). If nothing is in progress (`!ImGui::IsAnyItemActive()` and gizmo not dragging) and `objects` differs from `settled_` (field-by-field `sameObj`), `settled_` is pushed as one undo step.
 - Consequence: *every* path that changes `objects` is undoable with no extra code — Scene-window widgets (drags, renames, colors, texture/normal picks, checkboxes, group edits), Add/Paste/Delete/Add Light, New Scene, Load Scene, gizmo. A continuous drag or a typing session collapses into one step.
-- **When adding a new editable `SceneObject` field, add it to `UndoHistory::sameObj()`** or edits to it won't be recorded.
+- `sameObj()` = per-instance fields (`id`, `label`, `groupName`, `pos`, `archetypeName`, `overrideMask`) + `diffArchFields(a, b) == 0`, so any field in the archetype field table is automatically undoable. **A new per-instance-only field** (not in the table) must be added to `sameObj()` by hand.
 - `undo()`/`redo()` set `settled_` to the restored state so the restore itself isn't recorded. `SceneUI::doUndoRedo()` re-selects the previously selected object by ID (`indexOfId`) if it still exists. `id` is part of `sameObj()`.
 - Not undone: spawn point, View-menu toggles (they aren't in `objects`).
 
@@ -307,7 +310,7 @@ toolchain-mingw.cmake
   2. The four dialog `draw()` bodies (Save/Load/Add/Spawn — no visible widgets until their popup opens)
   3. `SceneEditor` (groups + per-object collapsing headers)
 - **Save dialog** (`BeginPopupModal`) — filename input (no `.txt`), preview line, Save/Cancel.
-- **Load dialog** — scrollable `.txt` list + filename input, Load/Cancel. On load failure: file-not-found or list of meshes with `vao == 0`.
+- **Load dialog** — scrollable list of scene files (non-scene `.txt` like `CMakeCache.txt` are hidden) + filename input, Load/Cancel. On failure: "File not found", "… is not a VLoom scene (scene left unchanged)", or a list of meshes with `vao == 0` / missing archetypes.
 - **Add Object dialog** — **Mesh** tab (scrollable mesh picker + texture picker) or **Archetype** tab (list of `.arch` files) + label input. Add disabled until something is selected in the active tab. New object: `rot=(90,0,0)`, `scale=(1,1,1)`, diffuse auto-loaded from MTL.
 - **Spawn dialog** — DragFloat XYZ + "Use Player Position" shortcut, Set/Cancel.
 - **Keyboard shortcuts** (active when `!io.WantTextInput`): Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z, 1/2/3 gizmo mode.
@@ -339,6 +342,10 @@ toolchain-mingw.cmake
 - ~~**N point lights**~~: `SceneObject::Type` enum (`Mesh`, `PointLight`). Lights live in `objects` vector alongside meshes. Player headlight is always index 0; scene lights collected each frame and uploaded as `u_LightPos[16]` / `u_LightColor[16]` (pre-multiplied `color * intensity`) uniform arrays. Fragment shader loops over `u_LightCount`. Editor shows position/color/intensity UI for lights. Serialized as `type=light` sections (no mesh/tex fields). Added via **Add → Point Light** (`SceneUI::addLight()`). Lights excluded from instanced draw list and don't collide.
 
 ## TODO
+- **FBX node rotations are ignored (decide + fix soon, before more content exists).** `Mesh::load` uses vertices in mesh-local space and ignores the Assimp node transform. All 75 pieces in `assets/Pieces/` carry one: Blender export scale ×100 (correct to ignore), the piece's position in the source .blend (correct to ignore), and a **rotation — the real reason added pieces need `rot=(90,0,0)`**. The rotation is *not* uniform: most pieces are −90° X, but `coin.fbx` is 0° (hence `coin.arch` needs `rot=0 0 0`) and several are combos like (90,0,−90) / (0,90,90), so the blanket 90° default is wrong for those. **Fix:** in `Mesh::load`, walk the node tree and bake only the accumulated *rotation* into positions and normals (not translation/scale); bounds and `cpuPositions` follow. Then pieces load upright with `rot=0 0 0`. **Breaking change:** existing scenes and `pickup.arch` have the 90° compensation baked in — needs a one-time migration (e.g. a scene-file `version=` key; on load of an old file, subtract each mesh's baked rotation from `rot`). OBJ files in `modular_terrain_collection/` have identity node transforms (unaffected). AddDialog's default `rot=(90,0,0)` becomes `(0,0,0)`.
+- **Bundle engine state into `Scene` + `Assets` structs (do before scripting).** `SceneUI::draw` takes 12 parameters and adding `ArchetypeCache` meant touching 5 signatures. Proposed: `struct Scene { std::vector<SceneObject> objects; glm::vec3 spawnPos; IdAllocator ids; }` (scene/) and `struct Assets { MeshCache meshes; TextureCache textures; ArchetypeCache archetypes; std::filesystem::path dir; }` (scene/, since ArchetypeCache is scene-layer). Pass `Scene&`/`Assets&` to SceneUI, dialogs, serializer, and later the scripting layer. Move `IdAllocator` out of `SceneUI` into `Scene` (IDs are scene state, and scripts will need to allocate them).
+- **Move scene rendering out of `main.cpp` into `scene/SceneRenderer.hpp` (do before scripting).** ~70 lines of light collection, (mesh, tex, normalTex) grouping, and `InstanceData` packing live in the main loop. Extract `collectLights(objects, headlight)` and `drawScene(rd, objects, fallbackTex, defaultNormal)`. Also give the light limit one home: it's `16` in `main.cpp` and `MAX_LIGHTS 16` in `default.frag` — define a C++ constant and inject it into the shader source (or at least `static_assert`-style comment both).
+- **Low priority / fine for now:** `SceneEditor.hpp` is ~480 lines (split the archetype UI into its own header if it keeps growing); the render loop allocates its vectors/map each frame and `Player` recomputes every `worldAABB()` twice per frame (cheap at current object counts); `TextureCache` keys by path only, ignoring `wrap` (nothing uses a non-default wrap yet).
 - **Archetypes + ArchetypeCache (next big feature — before scripting).** Data-driven object types with single inheritance, like Unity prefab variants / Godot inherited scenes / HPL `.ent` files. Chosen over C++ subclasses (`class Coin : SceneObject`) because:
   - **Instancing:** archetype instances share the same cached `Mesh*`/`Texture*` → automatically one `glDrawElementsInstanced` per (mesh, tex, normalTex) group. Per-instance overrides of color/tile/transform live in `InstanceData` and don't split batches. Virtual per-subclass `draw()`/`update()` and `vector<unique_ptr<Base>>` would fight batching and scatter objects across the heap.
   - **RAII/ownership:** fits the existing rule "caches own, objects hold non-owning pointers". `SceneObject` stays a flat, copyable value → `UndoHistory` snapshots, clipboard, and serializer keep working (polymorphic objects would need virtual `clone()` + deep copies).

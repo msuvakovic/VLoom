@@ -10,6 +10,7 @@
 #include "scene/ObjectIds.hpp"
 #include "scene/Archetype.hpp"
 #include "scene/ArchetypeCache.hpp"
+#include "scene/ParseUtil.hpp"
 #include "render/MeshCache.hpp"
 #include "render/TextureCache.hpp"
 
@@ -30,20 +31,6 @@
 // (which is always the executable directory, same as the archetypes).
 
 namespace SceneSerializer {
-
-// Lenient parses: malformed input gives 0 / false instead of throwing.
-inline uint32_t parseU32(const std::string& s) {
-    char* end = nullptr;
-    unsigned long v = std::strtoul(s.c_str(), &end, 10);
-    return (end == s.c_str()) ? 0u : (uint32_t)v;
-}
-inline float parseF(const std::string& s) {
-    std::istringstream ss(s); float f = 0.0f; ss >> f; return f;
-}
-inline glm::vec3 parseVec3(const std::string& s) {
-    std::istringstream ss(s); glm::vec3 v(0.0f); ss >> v.x >> v.y >> v.z; return v;
-}
-inline bool parseBool(const std::string& s) { return parseU32(s) != 0; }
 
 inline bool save(const std::string& filePath,
                  const std::vector<SceneObject>& objects,
@@ -79,17 +66,9 @@ inline bool save(const std::string& filePath,
         else if (light) f << "type=light\n";
         f << "id="    << obj.id    << '\n';
         f << "label=" << obj.label << '\n';
-        if (w & AF::Mesh)       f << "mesh="       << obj.meshPath << '\n';
-        if (w & AF::Tex)        f << "tex="        << obj.texPath  << '\n';
         f << "pos=";  v3(obj.pos);
-        if (w & AF::Rot)      { f << "rot=";       v3(obj.rot); }
-        if (w & AF::Scale)    { f << "scale=";     v3(obj.scale); }
-        if (w & AF::Tile)       f << "tile="       << obj.texTile << '\n';
-        if (w & AF::Collidable) f << "collidable=" << (obj.collidable ? 1 : 0) << '\n';
-        if (w & AF::FlatColor)  f << "flatColor="  << (obj.useVertexColor ? 1 : 0) << '\n';
-        if (w & AF::Diffuse)  { f << "diffuse=";   v3(obj.diffuseColor); }
-        if (w & AF::Intensity)  f << "intensity="  << obj.lightIntensity << '\n';
-        if (w & AF::NormalTex)  f << "normalTex="  << obj.normalTexPath << '\n';
+        for (auto& fi : kArchFields)
+            if (w & fi.bit) f << fi.key << '=' << formatArchField(obj, fi.bit) << '\n';
         if (!inst && !light)    f << "group="      << obj.groupName << '\n';   // plain meshes: always, as before
         else if (!obj.groupName.empty()) f << "group=" << obj.groupName << '\n';
         f << '\n';
@@ -99,17 +78,38 @@ inline bool save(const std::string& filePath,
     return true;
 }
 
-inline bool load(const std::string& filePath,
+// Cheap check that a file is a VLoom scene: it must contain an [object]/[platform]
+// section or a top-level spawn=/nextId= line. Lets the Load dialog hide (and load()
+// refuse) unrelated .txt files like CMakeCache.txt instead of wiping the scene.
+inline bool isSceneFile(const std::string& filePath) {
+    std::ifstream f(filePath);
+    if (!f) return false;
+    std::string line;
+    for (int n = 0; n < 200 && std::getline(f, line); ++n) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == "[object]" || line == "[platform]" ||
+            line.rfind("spawn=", 0) == 0 || line.rfind("nextId=", 0) == 0) return true;
+    }
+    return false;
+}
+
+enum class LoadResult { Ok, NotFound, NotAScene };
+
+inline LoadResult load(const std::string& filePath,
                  MeshCache& meshCache, TextureCache& texCache, ArchetypeCache& archCache,
                  std::vector<SceneObject>& objects,
                  glm::vec3& spawnPos, IdAllocator& ids) {
     namespace AF = ArchField;
     std::ifstream f(filePath);
-    if (!f) { std::cerr << "Scene load failed: " << filePath << '\n'; return false; }
+    if (!f) { std::cerr << "Scene load failed: " << filePath << '\n'; return LoadResult::NotFound; }
+    // Validate *before* objects.clear() so a wrong file never wipes the scene.
+    if (!isSceneFile(filePath)) {
+        std::cerr << "Not a VLoom scene: " << filePath << '\n';
+        return LoadResult::NotAScene;
+    }
 
     // Assets sit next to the scene file (= exe dir).
     std::filesystem::path dir = std::filesystem::path(filePath).parent_path();
-    auto path = [&](const std::string& name) { return (dir / name).string(); };
 
     // Fields parse straight into a SceneObject; `seen` records which ArchField
     // keys the file set (= the instance's overrides, for archetype instances).
@@ -117,19 +117,13 @@ inline bool load(const std::string& filePath,
         SceneObject obj;
         uint32_t    seen = 0;
         std::string archetype;
-        bool        isLight = false;
         bool        active  = false;
     } cur;
 
     auto flush = [&]() {
         if (!cur.active) return;
         SceneObject& obj = cur.obj;
-        if ((cur.seen & AF::Mesh) && !obj.meshPath.empty())
-            obj.mesh = &meshCache.get(path(obj.meshPath));
-        if ((cur.seen & AF::Tex) && !obj.texPath.empty())
-            obj.tex = &texCache.get(path(obj.texPath));
-        if ((cur.seen & AF::NormalTex) && !obj.normalTexPath.empty())
-            obj.normalTex = &texCache.get(path(obj.normalTexPath));
+        bindArchAssets(obj, cur.seen, meshCache, texCache, dir);
 
         if (!cur.archetype.empty()) {
             // Archetype instance: file fields are the overrides; the rest inherit.
@@ -137,7 +131,7 @@ inline bool load(const std::string& filePath,
             obj.archetype     = &archCache.get(cur.archetype);
             obj.overrideMask  = cur.seen & AF::Overridable;
             resolve(obj);
-        } else if (cur.isLight) {
+        } else if (obj.type == SceneObject::Type::PointLight) {
             obj.type       = SceneObject::Type::PointLight;
             obj.collidable = false;
         } else {
@@ -163,34 +157,24 @@ inline bool load(const std::string& filePath,
         std::string val = line.substr(eq + 1);
 
         if (!cur.active) {   // top-level keys (before any section)
-            if      (key == "spawn")  spawnPos = parseVec3(val);
-            else if (key == "nextId") ids.raiseTo(parseU32(val));
+            if      (key == "spawn")  spawnPos = Parse::vec3(val);
+            else if (key == "nextId") ids.raiseTo(Parse::u32(val));
             continue;
         }
 
         SceneObject& o = cur.obj;
-        if      (key == "archetype")  { cur.archetype = val; }
-        else if (key == "type")       { cur.isLight   = (val == "light"); }
-        else if (key == "id")         { o.id          = parseU32(val); }
-        else if (key == "label")      { o.label       = val; }
-        else if (key == "group")      { o.groupName   = val; }
-        else if (key == "pos")        { o.pos         = parseVec3(val); }
-        else if (key == "mesh")       { o.meshPath       = val;             cur.seen |= AF::Mesh; }
-        else if (key == "tex")        { o.texPath        = val;             cur.seen |= AF::Tex; }
-        else if (key == "normalTex")  { o.normalTexPath  = val;             cur.seen |= AF::NormalTex; }
-        else if (key == "rot")        { o.rot            = parseVec3(val);  cur.seen |= AF::Rot; }
-        else if (key == "scale")      { o.scale          = parseVec3(val);  cur.seen |= AF::Scale; }
-        else if (key == "tile")       { o.texTile        = parseF(val);     cur.seen |= AF::Tile; }
-        else if (key == "collidable") { o.collidable     = parseBool(val);  cur.seen |= AF::Collidable; }
-        else if (key == "flatColor")  { o.useVertexColor = parseBool(val);  cur.seen |= AF::FlatColor; }
-        else if (key == "diffuse")    { o.diffuseColor   = parseVec3(val);  cur.seen |= AF::Diffuse; }
-        else if (key == "intensity")  { o.lightIntensity = parseF(val);     cur.seen |= AF::Intensity; }
+        if      (key == "archetype") { cur.archetype = val; }
+        else if (key == "id")        { o.id        = Parse::u32(val); }
+        else if (key == "label")     { o.label     = val; }
+        else if (key == "group")     { o.groupName = val; }
+        else if (key == "pos")       { o.pos       = Parse::vec3(val); }
+        else cur.seen |= parseArchField(o, key, val);   // type, mesh, tex, rot, ... (unknown keys ignored)
     }
     flush(); // last object
 
     std::cout << "Scene loaded: " << filePath << " (" << objects.size() << " objects)\n";
     ids.ensure(objects);   // legacy files without id= get IDs now
-    return true;
+    return LoadResult::Ok;
 }
 
 } // namespace SceneSerializer

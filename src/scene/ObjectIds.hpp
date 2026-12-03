@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 #include <unordered_set>
 #include <vector>
 #include "scene/SceneObject.hpp"
@@ -46,6 +47,19 @@ private:
     uint32_t next_ = 1;
     std::unordered_set<uint32_t> seen_;   // reused across calls to avoid reallocating
 };
+
+// `base`, or "base 2", "base 3", ... — the first label no object in `objects` uses.
+inline std::string uniqueLabel(const std::vector<SceneObject>& objects, const std::string& base) {
+    auto taken = [&](const std::string& l) {
+        for (const auto& o : objects) if (o.label == l) return true;
+        return false;
+    };
+    if (!taken(base)) return base;
+    for (int n = 2; ; ++n) {
+        std::string l = base + " " + std::to_string(n);
+        if (!taken(l)) return l;
+    }
+}
 
 // Index of the object with `id` in `objects`, or -1.
 inline int indexOfId(const std::vector<SceneObject>& objects, uint32_t id) {

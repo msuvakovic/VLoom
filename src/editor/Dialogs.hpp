@@ -2,6 +2,7 @@
 // All dialogs follow the convention: void open(...), draw() returns bool on confirm.
 #include <imgui.h>
 #include <glm/glm.hpp>
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "scene/SceneObject.hpp"
 #include "scene/SceneSerializer.hpp"
 #include "scene/ArchetypeCache.hpp"
+#include "scene/ObjectIds.hpp"
 #include "render/MeshCache.hpp"
 #include "render/TextureCache.hpp"
 
@@ -43,6 +45,7 @@ struct LoadDialog {
     char        buf[128]  = "scene";
     std::string error;
     bool        wantOpen_ = false;
+    std::vector<std::string> scenes_;   // scene-file stems, refreshed each time the dialog opens
 
     void open() { wantOpen_ = true; }
 
@@ -51,22 +54,22 @@ struct LoadDialog {
               glm::vec3& spawnOut, bool& spawnLoaded, IdAllocator& ids,
               const std::filesystem::path& exeDir)
     {
-        if (wantOpen_) { ImGui::OpenPopup("Load Scene##dlg"); wantOpen_ = false; }
+        if (wantOpen_) {
+            ImGui::OpenPopup("Load Scene##dlg");
+            wantOpen_ = false;
+            refreshList_(exeDir);
+        }
         if (!ImGui::BeginPopupModal("Load Scene##dlg", nullptr,
                                     ImGuiWindowFlags_AlwaysAutoResize)) return;
         ImGui::Text("Available scenes (click to select):");
         ImGui::BeginChild("##filelist", ImVec2(260, 120), true);
-        try {
-            for (auto& entry : std::filesystem::directory_iterator(exeDir)) {
-                if (entry.path().extension() == ".txt") {
-                    std::string stem = entry.path().stem().string();
-                    if (ImGui::Selectable(stem.c_str())) {
-                        strncpy(buf, stem.c_str(), sizeof(buf) - 1);
-                        buf[sizeof(buf) - 1] = '\0';
-                    }
-                }
+        if (scenes_.empty()) ImGui::TextDisabled("(no scene files next to the exe)");
+        for (auto& stem : scenes_) {
+            if (ImGui::Selectable(stem.c_str(), stem == buf)) {
+                strncpy(buf, stem.c_str(), sizeof(buf) - 1);
+                buf[sizeof(buf) - 1] = '\0';
             }
-        } catch (...) {}
+        }
         ImGui::EndChild();
         ImGui::Spacing();
         ImGui::Text("Filename (without .txt):");
@@ -77,11 +80,13 @@ struct LoadDialog {
             if (buf[0] != '\0') {
                 std::string fname = std::string(buf) + ".txt";
                 error.clear();
-                bool ok = SceneSerializer::load((exeDir / fname).string(), meshCache, texCache, archCache, objects, spawnOut, ids);
-                if (ok) spawnLoaded = true;
-                if (!ok) {
+                auto res = SceneSerializer::load((exeDir / fname).string(), meshCache, texCache, archCache, objects, spawnOut, ids);
+                if (res == SceneSerializer::LoadResult::NotFound) {
                     error = "File not found: " + fname;
+                } else if (res == SceneSerializer::LoadResult::NotAScene) {
+                    error = fname + " is not a VLoom scene (scene left unchanged)";
                 } else {
+                    spawnLoaded = true;
                     std::string missing, missingArch;
                     for (auto& obj : objects) {
                         if (obj.mesh && obj.mesh->vao == 0)
@@ -102,6 +107,16 @@ struct LoadDialog {
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(100, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
+    }
+
+private:
+    void refreshList_(const std::filesystem::path& dir) {
+        scenes_.clear();
+        std::error_code ec;
+        for (auto& e : std::filesystem::directory_iterator(dir, ec))
+            if (e.path().extension() == ".txt" && SceneSerializer::isSceneFile(e.path().string()))
+                scenes_.push_back(e.path().stem().string());
+        std::sort(scenes_.begin(), scenes_.end());
     }
 };
 
@@ -204,14 +219,8 @@ struct AddDialog {
                 obj.texTile = 1.0f;
                 obj.rebuildTransform();
             }
-            std::string base = labelBuf[0] ? labelBuf : (archTab_ ? std::string(archBuf) : obj.meshPath);
-            obj.label = base;
-            int suffix = 2; bool clash;
-            do {
-                clash = false;
-                for (auto& e : objects) if (e.label == obj.label) { clash = true; break; }
-                if (clash) obj.label = base + " " + std::to_string(suffix++);
-            } while (clash);
+            obj.label = uniqueLabel(objects, labelBuf[0] ? std::string(labelBuf)
+                                                         : (archTab_ ? std::string(archBuf) : obj.meshPath));
             objects.push_back(std::move(obj));
             fbxBuf[0] = texBuf[0] = archBuf[0] = labelBuf[0] = '\0';
             ImGui::CloseCurrentPopup();

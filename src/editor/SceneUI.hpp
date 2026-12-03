@@ -234,14 +234,7 @@ private:
         light.diffuseColor   = glm::vec3(1.0f);
         light.lightIntensity = 1.0f;
         light.collidable     = false;
-        std::string base = "Point Light";
-        light.label = base;
-        int suffix = 2; bool clash;
-        do {
-            clash = false;
-            for (auto& e : objects) if (e.label == light.label) { clash = true; break; }
-            if (clash) light.label = base + " " + std::to_string(suffix++);
-        } while (clash);
+        light.label = uniqueLabel(objects, "Point Light");
         objects.push_back(std::move(light));
     }
 
@@ -293,14 +286,7 @@ private:
         if (!clipboardValid_) return;
         SceneObject obj = clipboard_;
         obj.id = 0;   // IdAllocator::ensure gives the copy a fresh ID this frame
-        std::string base = clipboard_.label;
-        obj.label = base;
-        int suffix = 2; bool clash;
-        do {
-            clash = false;
-            for (auto& e : objects) if (e.label == obj.label) { clash = true; break; }
-            if (clash) obj.label = base + " " + std::to_string(suffix++);
-        } while (clash);
+        obj.label = uniqueLabel(objects, clipboard_.label);
         objects.push_back(std::move(obj));
     }
 

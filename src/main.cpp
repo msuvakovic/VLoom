@@ -32,7 +32,9 @@ static const int WIDTH  = 800;
 static const int HEIGHT = 600;
 
 
-static std::filesystem::path exeDir() {
+// Directory containing the executable (assets, shaders, scenes, archetypes live here).
+// Resolved once in main() — it's a filesystem syscall on Linux.
+static std::filesystem::path findExeDir() {
 #ifdef _WIN32
     wchar_t buf[MAX_PATH];
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
@@ -42,8 +44,8 @@ static std::filesystem::path exeDir() {
 #endif
 }
 
-static std::string exePath(const char* rel) {
-    return (exeDir() / rel).string();
+static std::string exePath(const std::filesystem::path& dir, const char* rel) {
+    return (dir / rel).string();
 }
 
 
@@ -62,6 +64,8 @@ struct AppState {
 struct WinCtx { AppState* state; Camera* cam; };
 
 int main() {
+    const std::filesystem::path exeDir = findExeDir();
+
     if (!glfwInit()) { std::cerr << "GLFW init failed\n"; return 1; }
 
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
@@ -120,16 +124,21 @@ int main() {
 
     // ── Scene setup ──────────────────────────────────────────────────────────
     Shader shader = Shader::fromFiles(
-        exePath("shaders/default.vert").c_str(),
-        exePath("shaders/default.frag").c_str()
+        exePath(exeDir, "shaders/default.vert").c_str(),
+        exePath(exeDir, "shaders/default.frag").c_str()
     );
+    if (!shader.isValid()) {
+        std::cerr << "Fatal: default shader failed to load/compile (see errors above)\n";
+        glfwTerminate();
+        return 1;
+    }
 
     MeshCache    meshCache;
     TextureCache texCache;
-    ArchetypeCache archCache(meshCache, texCache, exeDir());   // *.arch next to the exe
+    ArchetypeCache archCache(meshCache, texCache, exeDir);   // *.arch next to the exe
 
     std::vector<SceneObject> objects;
-    objects.push_back(makeDefaultGround(meshCache, texCache, exeDir()));
+    objects.push_back(makeDefaultGround(meshCache, texCache, exeDir));
     if (!objects[0].mesh->vao) { glfwTerminate(); return 1; }
     sceneUI.ensureIds(objects);
 
@@ -138,8 +147,8 @@ int main() {
         obj.label    = "Ramp";
         obj.meshPath = "ramp1.fbx";
         obj.texPath  = "bricks_color.jpg";
-        obj.mesh     = &meshCache.get(exePath("ramp1.fbx"));
-        obj.tex      = &texCache.get(exePath("bricks_color.jpg"));
+        obj.mesh     = &meshCache.get(exePath(exeDir, "ramp1.fbx"));
+        obj.tex      = &texCache.get(exePath(exeDir, "bricks_color.jpg"));
         obj.pos      = glm::vec3(10.0f, 0.0f, 10.0f);
         obj.rebuildTransform();
         objects.push_back(std::move(obj));
@@ -149,13 +158,14 @@ int main() {
         obj.label    = "Railing";
         obj.meshPath = "railing.fbx";
         obj.texPath  = "bricks_color.jpg";
-        obj.mesh     = &meshCache.get(exePath("railing.fbx"));
-        obj.tex      = &texCache.get(exePath("bricks_color.jpg"));
+        obj.mesh     = &meshCache.get(exePath(exeDir, "railing.fbx"));
+        obj.tex      = &texCache.get(exePath(exeDir, "bricks_color.jpg"));
         obj.rebuildTransform();
         objects.push_back(std::move(obj));
     }
 
-    const Texture& normalTex = texCache.get(exePath("bricks_normal.jpg"));
+    const Texture& normalTex = texCache.get(exePath(exeDir, "bricks_normal.jpg"));
+    const Texture  whiteTex  = Texture::solid(255, 255, 255);   // fallback for missing color textures
 
     rd.bindShader(shader);
     rd.setInt("uTex", 0);
@@ -237,7 +247,7 @@ int main() {
         }
 
         sceneUI.draw(state.cursorLocked, state.useAffineMapping, state.useNormalMap,
-                     state.noclip, exeDir(), meshCache, texCache, archCache, objects, player.position,
+                     state.noclip, exeDir, meshCache, texCache, archCache, objects, player.position,
                      spawnPos);
         sceneUI.drawViewport(state.cursorLocked, view, proj, objects);
 
@@ -290,7 +300,7 @@ int main() {
         std::vector<InstanceData> instances;
         for (auto& [key, grpObjs] : renderGroups) {
             auto [mesh, tex, nrm] = key;
-            if (tex && tex->isValid()) rd.bindTexture(*tex);
+            rd.bindTexture((tex && tex->isValid()) ? *tex : whiteTex);
             // Per-object normal map, falling back to scene default
             if (nrm && nrm->isValid()) rd.bindTexture(*nrm, GL_TEXTURE1);
             else if (normalTex.isValid()) rd.bindTexture(normalTex, GL_TEXTURE1);
