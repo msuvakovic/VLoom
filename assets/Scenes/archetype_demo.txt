@@ -1,0 +1,52 @@
+# Archetype demo: ground (plain object) + coin instances.
+# Load via File -> Load Scene -> archetype_demo. Coins are ahead of the spawn (-Z).
+spawn=0 -0.9 -5
+nextId=7
+
+[object]
+id=1
+label=Ground
+mesh=ground.fbx
+tex=bricks_color.jpg
+pos=0 -1 -5
+rot=90 0 0
+scale=20 20 0.2
+tile=4
+collidable=1
+flatColor=0
+diffuse=1 1 1
+normalTex=
+group=
+
+[object]
+archetype=coin
+id=2
+label=coin
+pos=-2 -0.2 -10
+
+[object]
+archetype=coin
+id=3
+label=coin 2
+pos=0 -0.2 -10
+
+[object]
+archetype=coin
+id=4
+label=coin 3
+pos=2 -0.2 -10
+
+# Override: this coin is red; everything else still comes from coin.arch.
+[object]
+archetype=coin
+id=5
+label=red coin
+pos=4 -0.2 -10
+diffuse=1 0.15 0.1
+
+# Two-level inheritance: pickup -> coin -> big_coin (scale 2).
+[object]
+archetype=big_coin
+id=6
+label=big coin
+pos=0 0.2 -14

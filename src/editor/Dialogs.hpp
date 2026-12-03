@@ -8,6 +8,7 @@
 #include "editor/EditorWidgets.hpp"
 #include "scene/SceneObject.hpp"
 #include "scene/SceneSerializer.hpp"
+#include "scene/ArchetypeCache.hpp"
 #include "render/MeshCache.hpp"
 #include "render/TextureCache.hpp"
 
@@ -45,7 +46,7 @@ struct LoadDialog {
 
     void open() { wantOpen_ = true; }
 
-    void draw(MeshCache& meshCache, TextureCache& texCache,
+    void draw(MeshCache& meshCache, TextureCache& texCache, ArchetypeCache& archCache,
               std::vector<SceneObject>& objects,
               glm::vec3& spawnOut, bool& spawnLoaded, IdAllocator& ids,
               const std::filesystem::path& exeDir)
@@ -76,17 +77,24 @@ struct LoadDialog {
             if (buf[0] != '\0') {
                 std::string fname = std::string(buf) + ".txt";
                 error.clear();
-                bool ok = SceneSerializer::load((exeDir / fname).string(), meshCache, texCache, objects, spawnOut, ids);
+                bool ok = SceneSerializer::load((exeDir / fname).string(), meshCache, texCache, archCache, objects, spawnOut, ids);
                 if (ok) spawnLoaded = true;
                 if (!ok) {
                     error = "File not found: " + fname;
                 } else {
-                    std::string missing;
-                    for (auto& obj : objects)
+                    std::string missing, missingArch;
+                    for (auto& obj : objects) {
                         if (obj.mesh && obj.mesh->vao == 0)
                             missing += "\n  " + obj.meshPath;
+                        if (obj.archetype && !obj.archetype->found &&
+                            missingArch.find(obj.archetypeName + ".arch") == std::string::npos)
+                            missingArch += "\n  " + obj.archetypeName + ".arch";
+                    }
                     if (!missing.empty())
                         error = "Missing FBX (objects won't render):" + missing;
+                    if (!missingArch.empty())
+                        error += (error.empty() ? "" : "\n") +
+                                 std::string("Missing archetypes (instances use defaults):") + missingArch;
                 }
             }
             ImGui::CloseCurrentPopup();

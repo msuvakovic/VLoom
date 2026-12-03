@@ -137,6 +137,7 @@ foreach(arch ${ARCHETYPE_FILES})
     get_filename_component(arch_name ${arch} NAME)
     configure_file(${arch} ${CMAKE_BINARY_DIR}/${arch_name} COPYONLY)
 endforeach()
+configure_file(${CMAKE_SOURCE_DIR}/assets/Scenes/archetype_demo.txt ${CMAKE_BINARY_DIR}/archetype_demo.txt COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/shaders/default.vert      ${CMAKE_BINARY_DIR}/shaders/default.vert COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/shaders/default.frag      ${CMAKE_BINARY_DIR}/shaders/default.frag COPYONLY)
 

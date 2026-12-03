@@ -49,6 +49,7 @@ shaders/
 assets/
   Pieces/           # 79 binary FBX pieces (see Asset library section for full list)
   Archetypes/       # *.arch archetype definitions — all copied next to the exe (CMake file(GLOB) + configure_file). Samples: pickup → coin → big_coin
+  Scenes/           # archetype_demo.txt → copied to build; File → Load Scene → archetype_demo (ground + coins, one red override, one big_coin)
   Textures/
     Bricks076A_1K-JPG (2)/
       Bricks076A_1K-JPG_Color.jpg        # → copied to build as bricks_color.jpg (active)
@@ -127,11 +128,12 @@ toolchain-mingw.cmake
 - `indexOfId(objects, id)` → index or -1. Use IDs, not vector indices or labels, for anything that must survive delete/undo (selection restore after undo already does).
 - Editor shows `ID n` (disabled text) at the top of each expanded object.
 
-### Archetypes (scene/Archetype.hpp, scene/ArchetypeCache.hpp) — step 2 of the plan done
-- **Status:** data model, cache, and resolution are implemented and unit-tested, but **not wired into the app yet** — nothing creates archetype instances until step 3 (scene file `archetype=` + delta save) and step 4 (editor UI). `main.cpp` doesn't construct an `ArchetypeCache` yet.
+### Archetypes (scene/Archetype.hpp, scene/ArchetypeCache.hpp) — steps 2–3 of the plan done
+- **Status:** cache, resolution, scene-file save/load (delta), and override tracking are live. `main.cpp` owns `ArchetypeCache archCache(meshCache, texCache, exeDir())`, passed through `SceneUI::draw` → `LoadDialog` → `SceneSerializer::load`. Instances can only be created by scene files so far (e.g. `archetype_demo.txt`); creating them in the editor is step 4. Scene window shows `archetype: coin` next to the ID (red `(missing)` if the `.arch` file wasn't found); LoadDialog lists missing archetypes.
 - `ArchField` bits: `Type` (archetype-only, never overridable), `Mesh`, `Tex`, `NormalTex`, `Rot`, `Scale`, `Tile`, `Collidable`, `FlatColor`, `Diffuse`, `Intensity`; `All`, `Overridable = All & ~Type`. Per-instance-only fields (`id`, `label`, `groupName`, `pos`) have no bit. Use `namespace AF = ArchField;` locally — **never `using namespace ArchField`** (its `Mesh` bit clashes with the `Mesh` class).
 - `Archetype`: `name` (file stem), `parentName`, non-owning `parent`, `found`, `defined` (bits this file sets), `values` (a `SceneObject` used as field storage), `vars` (this file's `var.*`). `findVar(key)` walks up the chain; `allVars()` merges root→leaf (child wins).
-- **`copyArchFields(dst, src, mask)` is the single list of archetype-controlled fields.** Adding a field = new `ArchField` bit + branch in `copyArchFields` + parser key in `ArchetypeCache::parseInto_` + `UndoHistory::sameObj`.
+- **`copyArchFields(dst, src, mask)` and `diffArchFields(a, b)` are the lists of archetype-controlled fields.** Adding a field = new `ArchField` bit + branch in both + parser key in `ArchetypeCache::parseInto_` + save/load key in `SceneSerializer` + `UndoHistory::sameObj`.
+- **Override tracking = change detection.** `syncOverrides(objects)` runs every frame in `SceneUI::drawViewport()` (before `ids_.ensure` and `history_.track`): for each instance, `overrideMask = diffArchFields(obj, archetypeDefaults(arch)) & Overridable` (defaults memoized per archetype per call). A field is overridden exactly when its value differs from the inherited one — any edit path (Scene window, gizmo rotate/scale, texture pick) marks it; setting it back to the inherited value un-overrides it. `pos` is never an override (no bit).
 - `archetypeDefaults(arch)`: engine defaults (`SceneObject{}`) then each archetype root→leaf. `resolve(obj)`: copies defaults into every field not in `obj.overrideMask` (Type always from archetype), then `rebuildTransform()`; no-op for plain objects. `resolveInstancesOf(objects, arch)` re-resolves instances of `arch` or any descendant.
 - `ArchetypeCache(meshCache, texCache, dir)`: `get(name)` inserts the map entry *before* parsing (stable ref; recursive parent loads that loop back find it), then links the parent. Cycle rule: a parent link that would loop back is refused (that archetype becomes a root) and an error is recorded; `parent=self` likewise. Missing file → `found=false` (resolves to engine defaults); missing parent → parent entry with `found=false`. `reload(name)` re-parses in place (pointers from instances/children stay valid) — caller then runs `resolveInstancesOf`. `available()` lists `*.arch` stems; `errors()` collects messages (also printed to stderr).
 - `.arch` format: same keys as scene files (`type`, `mesh`, `tex`, `normalTex`, `rot`, `scale`, `tile`, `collidable`, `flatColor`, `diffuse`, `intensity`) + `parent=` + `var.<name>=`. `#` comments, including trailing ` # ...` after a value. Unknown keys are reported, not fatal. Paths resolve relative to the archetype directory (= exe dir).
@@ -157,7 +159,7 @@ toolchain-mingw.cmake
 
 ### SceneUI
 - Header-only class (`SceneUI.hpp`, ~268 lines) that orchestrates the full ImGui UI.
-- Owns: `SceneEditor editor_`, `SpawnDialog spawn_`, `SaveDialog save_`, `LoadDialog load_`, `AddDialog add_`, `ImGuiStyle defaultStyle_`, `scaleIdx_`, `showFps_`, `Clipboard clipboard_`, `bool clipboardValid_`, `TransformGizmo gizmo_`, `UndoHistory history_`, `IdAllocator ids_`.
+- Owns: `SceneEditor editor_`, `SpawnDialog spawn_`, `SaveDialog save_`, `LoadDialog load_`, `AddDialog add_`, `ImGuiStyle defaultStyle_`, `scaleIdx_`, `showFps_`, `SceneObject clipboard_`, `bool clipboardValid_`, `TransformGizmo gizmo_`, `UndoHistory history_`, `IdAllocator ids_`.
 - Public: `glm::vec3 pendingSpawn`; `bool hasPendingSpawn` — set by LoadDialog and SpawnDialog; read+cleared by `main.cpp` each frame.
 - `init(const ImGuiStyle&)` — call once after `ImGui::CreateContext()`.
 - `draw(cursorLocked, useAffineMapping&, useNormalMap&, noclip&, exeDir, meshCache, texCache, objects, playerPos, spawnPos&)` — early-return if cursor locked.
@@ -169,14 +171,14 @@ toolchain-mingw.cmake
 - All scene-authoring triggers live in the menu bar; the Scene window is now a pure inspector.
 - **FPS overlay** — frameless semi-transparent window pinned below menu bar; toggled via View menu.
 - **Scene window** — `AlwaysAutoResize`; contains load error text, the four dialog `draw()` bodies (Save/Load/Add/Spawn popups — invoked every frame so their modals can render), then `SceneEditor`.
-- **Copy/paste**: `Clipboard` struct holds `meshPath`, `texPath`, `label`, `groupName`, `pos`, `rot`, `scale`, `diffuseColor`, `texTile`, `collidable`, `useVertexColor`. Ctrl+C/V/Z/Y handled via both menu items and keyboard shortcuts (guarded by `!io.WantTextInput`).
+- **Copy/paste**: the clipboard is a full `SceneObject` copy (`clipboard_`), so every field — archetype link, overrides, normal map, light settings — survives with no field list to maintain. Paste sets `id = 0` (fresh ID from `ids_.ensure`) and auto-numbers the label. Ctrl+C/V/Z/Y handled via both menu items and keyboard shortcuts (guarded by `!io.WantTextInput`).
 
 ### SceneSerializer
-- `save(filePath, objects, spawnPos, const IdAllocator&)` / `load(filePath, meshCache, texCache, objects, spawnPos, IdAllocator&)` — header-only, no new dependencies.
-- INI-style format: top-level `spawn=x y z` and `nextId=N`, then `[object]` sections. Legacy `[platform]` sections (older files) load as an ordinary object; saves never write `[platform]`.
+- `save(filePath, objects, spawnPos, const IdAllocator&)` / `load(filePath, meshCache, texCache, archCache, objects, spawnPos, IdAllocator&)` — header-only, no new dependencies.
+- INI-style format: top-level `spawn=x y z` and `nextId=N`, then `[object]` sections. Three section kinds: plain mesh (full field list, unchanged from before), plain light (`type=light`), archetype instance (`archetype=name`, `id`, `label`, `pos`, optional `group`, plus **only overridden fields** — computed at save time via `diffArchFields` vs `archetypeDefaults`, so it doesn't depend on `syncOverrides` having run). Legacy `[platform]` sections (older files) load as an ordinary object; saves never write `[platform]`.
 - Fields per section: `id`, `label`, `mesh`, `tex`, `pos`, `rot`, `scale`, `tile`, `collidable`, `flatColor`, `diffuse`, `normalTex`, `group`.
 - Asset paths are basenames; resolved relative to the scene file's directory (= exe dir) on load.
-- Load clears `objects` and sets `spawnPos`. Missing `spawn=` leaves `spawnPos` unchanged. `nextId=` raises the allocator; objects without (or with malformed) `id=` get fresh IDs at the end of load (`ids.ensure`). IDs parse leniently (`parseU32`, no exceptions).
+- Load clears `objects` and sets `spawnPos`. Missing `spawn=` leaves `spawnPos` unchanged. `nextId=` raises the allocator; objects without (or with malformed) `id=` get fresh IDs at the end of load (`ids.ensure`). All numbers parse leniently (`parseU32`/`parseF`/`parseVec3`/`parseBool` — no `std::stoi`/`stof`, malformed input → 0). Load parses fields straight into a `SceneObject` with a `seen` bitmask; for instances `overrideMask = seen & Overridable`, then `resolve()`. Missing archetype file → instance keeps its overrides and gets engine defaults for the rest (and still saves as `archetype=name`). Handles `\r\n` line endings.
 - Returns `bool` — `false` if file not found; caller checks `mesh->vao == 0` per object to detect missing FBX.
 
 ### TransformGizmo
@@ -195,7 +197,7 @@ toolchain-mingw.cmake
 - Not undone: spawn point, View-menu toggles (they aren't in `objects`).
 
 ### Viewport selection (Picking.hpp)
-- `SceneUI::drawViewport()` order each frame: light markers → gizmo (if enabled + selection) → click-to-select.
+- `SceneUI::drawViewport()` order each frame: light markers → gizmo (if enabled + selection) → click-to-select → `syncOverrides` → `ids_.ensure` → `history_.track`.
 - Left-click picks only when `!io.WantCaptureMouse` (not over any ImGui window/menu/popup) and the gizmo isn't hovered/dragged (`gizmo_.active()`). Clicking empty space deselects.
 - Lights first: nearest marker within 11 px of the cursor wins (markers draw on top). Otherwise the ray is transformed into each mesh's model space (unnormalized dir, so t stays in world units), AABB early-out, then Möller–Trumbore over all triangles, two-sided. Nearest t wins — exact silhouettes, so empty air inside a ramp's bounding box doesn't select it.
 - Light markers: filled circle in the light's color on `ImGui::GetBackgroundDrawList()` (over the 3D scene, under ImGui windows); yellow ring when selected. Only shown while the cursor is unlocked.
@@ -348,7 +350,7 @@ toolchain-mingw.cmake
   - **`ArchetypeCache`:** same pattern as `MeshCache`/`TextureCache` — `std::map<std::string, Archetype>` so references stay stable; `get(name)` loads once and recursively loads the parent; detects parent cycles (error + treat as no parent). Resolves `mesh`/`tex` through `MeshCache`/`TextureCache`, so GPU resources stay owned by those caches. `reload(name)` for editing.
   - **`SceneObject` additions:** `std::string archetypeName` + non-owning `const Archetype* archetype` (nullptr = plain object, current behavior); `uint32_t overrideMask` (bit per overridable field: mesh, tex, normalTex, rot, scale, tile, collidable, flatColor, diffuse, intensity, …; pos is always per-instance). (`id` already exists.)
   - **Resolve-on-change, not per frame:** `resolve(obj)` walks engine defaults → archetype chain (root first) → instance overrides, and writes final values into the ordinary flat fields (`mesh`, `tex`, `scale`, `diffuseColor`, …), then `rebuildTransform()`. Called on load, add, paste, override revert, and for every instance when an archetype changes. Render loop, `Player` collision, and picking keep reading flat fields only → zero per-frame cost, no renderer changes.
-  - **Override tracking:** editing a field in the Scene window (or gizmo rotate/scale) sets its bit in `overrideMask`. Move (pos) never counts as an override.
+  - **Override tracking:** implemented as change detection (`syncOverrides`) — see "Archetypes" above.
   - **Serialization (delta):** an instance writes `archetype=coin`, `id`, `label`, `pos`, plus only fields whose override bit is set. Plain objects (no archetype) save exactly as today → old scenes load unchanged. On load: set fields from file, mark them overridden, `resolve()`.
   - **Editor UI:**
     - Add dialog: second list of `*.arch` archetypes alongside raw meshes.
@@ -357,12 +359,12 @@ toolchain-mingw.cmake
     - "Create Archetype from Object": save a plain object's fields as a new `.arch` and convert it to an instance.
     - Archetype editor window (later): edit an archetype directly; live-updates all instances.
   - **Undo:** add `archetypeName` + `overrideMask` to `UndoHistory::sameObj()` (`id` is already there). Archetype *file* edits aren't in `objects`, so they're not undoable by the current history — either snapshot archetype state alongside objects or accept it as non-undoable (decide when implementing).
-  - **Copy/paste:** clipboard carries `archetypeName` + `overrideMask`; paste resolves through the cache. Simplest: make the clipboard a `SceneObject` copy instead of the hand-maintained `Clipboard` struct.
+  - **Copy/paste:** done — clipboard is a `SceneObject` copy.
 
   **Build order**
   1. ~~**Stable object IDs**~~ — done (`scene/ObjectIds.hpp`, see "Stable object IDs" above).
   2. ~~`Archetype` + `ArchetypeCache` + `resolve()`~~ — done (see "Archetypes" above; not yet wired into the app).
-  3. Delta serialization + override mask — also construct `ArchetypeCache` in `main.cpp` and pass it to `SceneSerializer::load`, which binds `archetype` from `archetypeName` and calls `resolve()`.
+  3. ~~Delta serialization + override mask~~ — done (scene files, `syncOverrides`, `ArchetypeCache` in `main.cpp`, clipboard as `SceneObject`).
   4. Editor: Add-from-archetype, override markers, Revert, Apply to Archetype, Create Archetype.
   5. `var.*` custom variables (feeds scripting).
   6. Then scripting attaches per-archetype (`script=` field).

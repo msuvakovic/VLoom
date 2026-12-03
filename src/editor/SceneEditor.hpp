@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include "scene/SceneObject.hpp"
+#include "scene/Archetype.hpp"
 #include "render/TextureCache.hpp"
 
 struct SceneEditor {
@@ -166,6 +167,14 @@ private:
             if (open) {
                 ImGui::Indent();
                 ImGui::TextDisabled("ID %u", obj.id);
+                if (obj.archetype) {
+                    ImGui::SameLine();
+                    if (obj.archetype->found)
+                        ImGui::TextDisabled("  archetype: %s", obj.archetypeName.c_str());
+                    else
+                        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+                                           "  archetype: %s (missing)", obj.archetypeName.c_str());
+                }
 
                 if (obj.type == SceneObject::Type::PointLight) {
                     // ── Light properties ─────────────────────────────────────

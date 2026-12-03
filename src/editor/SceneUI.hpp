@@ -13,6 +13,8 @@
 #include "editor/Picking.hpp"
 #include "editor/UndoHistory.hpp"
 #include "scene/ObjectIds.hpp"
+#include "scene/Archetype.hpp"
+#include "scene/ArchetypeCache.hpp"
 
 // ── SceneUI ───────────────────────────────────────────────────────────────────
 // Owns the main menu bar, FPS overlay, and Scene ImGui window.
@@ -28,6 +30,7 @@ public:
               const std::filesystem::path& exeDir,
               MeshCache&   meshCache,
               TextureCache& texCache,
+              ArchetypeCache& archCache,
               std::vector<SceneObject>& objects,
               glm::vec3 playerPos,
               glm::vec3& spawnPos)
@@ -68,7 +71,7 @@ public:
                 if (ImGui::MenuItem("Copy",  "Ctrl+C", false, hasSel))
                     doCopy(objects);
                 if (ImGui::MenuItem("Paste", "Ctrl+V", false, clipboardValid_))
-                    doPaste(objects, meshCache, texCache, exeDir);
+                    doPaste(objects);
                 ImGui::Separator();
                 if (ImGui::MenuItem("Set Spawn Point...")) spawn_.open(spawnPos);
                 ImGui::EndMenu();
@@ -139,7 +142,7 @@ public:
         // Dialog bodies — must be invoked every frame so their modal popups can
         // render. The triggers now live in the main menu bar (File / Edit / Add).
         save_.draw(objects, spawnPos, ids_, exeDir);
-        load_.draw(meshCache, texCache, objects, pendingSpawn, hasPendingSpawn, ids_, exeDir);
+        load_.draw(meshCache, texCache, archCache, objects, pendingSpawn, hasPendingSpawn, ids_, exeDir);
         add_.draw(meshCache, texCache, objects, playerPos, exeDir);
         if (spawn_.draw(spawnPos, playerPos)) {
             pendingSpawn    = spawnPos;
@@ -159,7 +162,7 @@ public:
             else if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false) && history_.canUndo())
                 doUndoRedo(objects, /*redo=*/false);
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && clipboardValid_)
-                doPaste(objects, meshCache, texCache, exeDir);
+                doPaste(objects);
             if (!io.KeyCtrl) {
                 using Op = TransformGizmo::Op;
                 if (ImGui::IsKeyPressed(ImGuiKey_1, false)) gizmo_.op = Op::Translate;
@@ -197,6 +200,10 @@ public:
             editor_.selectedIdx_    = hit;
             editor_.revealSelected_ = hit >= 0;
         }
+
+        // Mark archetype overrides: a field is overridden iff it differs from what
+        // the archetype gives it (see syncOverrides). Covers widgets, gizmo, paste.
+        syncOverrides(objects);
 
         // Give any new object (Add, Paste, Add Light, New Scene, ...) its stable ID
         // before undo records the frame, so every snapshot has IDs.
@@ -237,24 +244,14 @@ private:
     }
 
     // ── Clipboard actions (shared by menu items and keyboard shortcuts) ────────
+    // The clipboard is a full SceneObject copy, so every field — including the
+    // archetype link and overrides — survives copy/paste with no field list to
+    // maintain. Pointers inside it are non-owning and point into caches that
+    // never evict, so they stay valid.
     void doCopy(const std::vector<SceneObject>& objects) {
         int sel = editor_.selectedIdx_;
         if (sel < 0 || sel >= (int)objects.size()) return;
-        auto& src             = objects[sel];
-        clipboard_.type           = src.type;
-        clipboard_.meshPath       = src.meshPath;
-        clipboard_.texPath        = src.texPath;
-        clipboard_.label          = src.label;
-        clipboard_.groupName      = src.groupName;
-        clipboard_.pos            = src.pos;
-        clipboard_.rot            = src.rot;
-        clipboard_.scale          = src.scale;
-        clipboard_.normalTexPath  = src.normalTexPath;
-        clipboard_.diffuseColor   = src.diffuseColor;
-        clipboard_.texTile        = src.texTile;
-        clipboard_.collidable     = src.collidable;
-        clipboard_.useVertexColor = src.useVertexColor;
-        clipboard_.lightIntensity = src.lightIntensity;
+        clipboard_      = objects[sel];
         clipboardValid_ = true;
     }
 
@@ -271,13 +268,10 @@ private:
         editor_.editingLabelIdx_ = -1;
     }
 
-    void doPaste(std::vector<SceneObject>& objects,
-                 MeshCache& meshCache, TextureCache& texCache,
-                 const std::filesystem::path& exeDir)
-    {
+    void doPaste(std::vector<SceneObject>& objects) {
         if (!clipboardValid_) return;
-        SceneObject obj;
-        obj.type = clipboard_.type;
+        SceneObject obj = clipboard_;
+        obj.id = 0;   // IdAllocator::ensure gives the copy a fresh ID this frame
         std::string base = clipboard_.label;
         obj.label = base;
         int suffix = 2; bool clash;
@@ -286,40 +280,8 @@ private:
             for (auto& e : objects) if (e.label == obj.label) { clash = true; break; }
             if (clash) obj.label = base + " " + std::to_string(suffix++);
         } while (clash);
-        obj.pos          = clipboard_.pos;
-        obj.diffuseColor = clipboard_.diffuseColor;
-        if (clipboard_.type == SceneObject::Type::PointLight) {
-            obj.lightIntensity = clipboard_.lightIntensity;
-            obj.collidable     = false;
-        } else {
-            obj.meshPath   = clipboard_.meshPath;
-            obj.texPath    = clipboard_.texPath;
-            obj.mesh       = &meshCache.get((exeDir / obj.meshPath).string());
-            obj.tex        = &texCache.get((exeDir / obj.texPath).string());
-            obj.rot        = clipboard_.rot;
-            obj.scale      = clipboard_.scale;
-            obj.normalTexPath  = clipboard_.normalTexPath;
-            if (!obj.normalTexPath.empty())
-                obj.normalTex = &texCache.get((exeDir / obj.normalTexPath).string());
-            obj.texTile        = clipboard_.texTile;
-            obj.collidable     = clipboard_.collidable;
-            obj.useVertexColor = clipboard_.useVertexColor;
-            obj.groupName      = clipboard_.groupName;
-            obj.rebuildTransform();
-        }
         objects.push_back(std::move(obj));
     }
-
-    struct Clipboard {
-        SceneObject::Type type = SceneObject::Type::Mesh;
-        std::string meshPath, texPath, normalTexPath, label, groupName;
-        glm::vec3   pos{}, rot{}, scale{1.0f};
-        glm::vec3   diffuseColor{1.0f};
-        float       texTile        = 1.0f;
-        float       lightIntensity = 1.0f;
-        bool        collidable     = true;
-        bool        useVertexColor = false;
-    };
 
     SceneEditor editor_;
     SaveDialog  save_;
@@ -332,7 +294,7 @@ private:
     ImGuiStyle  defaultStyle_;
     int         scaleIdx_      = 0;
     bool        showFps_       = true;
-    Clipboard   clipboard_;
+    SceneObject clipboard_;
     bool        clipboardValid_ = false;
 
     static constexpr float       kScales[3]     = { 1.0f, 1.5f, 2.0f };

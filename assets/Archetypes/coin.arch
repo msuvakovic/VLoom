@@ -1,6 +1,6 @@
-# A coin: inherits collidable/rot/flatColor from pickup.
+# A coin: inherits collidable/flatColor from pickup.
 parent=pickup
 mesh=coin.fbx
+rot=0 0 0          # the coin disc is modeled in XY, so no rotation = standing upright
 diffuse=1 0.8 0.1
-scale=1 1 1
 var.value=1

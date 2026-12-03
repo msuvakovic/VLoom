@@ -1,4 +1,5 @@
-# Base for collectible props: not solid, upright, flat-colored.
+# Base for collectible props: not solid, flat-colored.
+# rot=90 0 0 is the usual fix for the Z-up FBX pieces; children can override it.
 collidable=0
 rot=90 0 0
 flatColor=1

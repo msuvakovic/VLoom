@@ -67,9 +67,10 @@ struct Archetype {
     }
 };
 
-// Copy the fields selected by `mask` from `src` to `dst`. This is the single list
-// of archetype-controlled fields; add a branch here (and an ArchField bit, the
-// parser key in ArchetypeCache, and UndoHistory::sameObj) when adding a field.
+// Copy the fields selected by `mask` from `src` to `dst`. This and diffArchFields
+// below are the lists of archetype-controlled fields; when adding a field, add a
+// branch to both, an ArchField bit, the parser key in ArchetypeCache, the scene
+// key in SceneSerializer, and the field to UndoHistory::sameObj.
 inline void copyArchFields(SceneObject& dst, const SceneObject& src, uint32_t mask) {
     namespace AF = ArchField;
     if (mask & AF::Type)       dst.type           = src.type;
@@ -83,6 +84,25 @@ inline void copyArchFields(SceneObject& dst, const SceneObject& src, uint32_t ma
     if (mask & AF::FlatColor)  dst.useVertexColor = src.useVertexColor;
     if (mask & AF::Diffuse)    dst.diffuseColor   = src.diffuseColor;
     if (mask & AF::Intensity)  dst.lightIntensity = src.lightIntensity;
+}
+
+// ArchField bits whose values differ between `a` and `b` (the comparison twin of
+// copyArchFields — keep the two in sync). Meshes/textures compare by path.
+inline uint32_t diffArchFields(const SceneObject& a, const SceneObject& b) {
+    namespace AF = ArchField;
+    uint32_t m = 0;
+    if (a.type           != b.type)           m |= AF::Type;
+    if (a.meshPath       != b.meshPath)       m |= AF::Mesh;
+    if (a.texPath        != b.texPath)        m |= AF::Tex;
+    if (a.normalTexPath  != b.normalTexPath)  m |= AF::NormalTex;
+    if (a.rot            != b.rot)            m |= AF::Rot;
+    if (a.scale          != b.scale)          m |= AF::Scale;
+    if (a.texTile        != b.texTile)        m |= AF::Tile;
+    if (a.collidable     != b.collidable)     m |= AF::Collidable;
+    if (a.useVertexColor != b.useVertexColor) m |= AF::FlatColor;
+    if (a.diffuseColor   != b.diffuseColor)   m |= AF::Diffuse;
+    if (a.lightIntensity != b.lightIntensity) m |= AF::Intensity;
+    return m;
 }
 
 // The fully inherited field values of an archetype: engine defaults, then each
@@ -111,5 +131,20 @@ inline void resolveInstancesOf(std::vector<SceneObject>& objects, const Archetyp
     for (auto& o : objects) {
         for (const Archetype* a = o.archetype; a; a = a->parent)
             if (a == &arch) { resolve(o); break; }
+    }
+}
+
+// Recompute every instance's overrideMask from its current values: a field is
+// overridden exactly when it differs from what the archetype chain gives it.
+// Run once per frame (SceneUI::drawViewport), so any edit path — Scene window,
+// gizmo, paste — marks overrides without per-widget code, and setting a field
+// back to its inherited value makes it follow the archetype again.
+inline void syncOverrides(std::vector<SceneObject>& objects) {
+    std::map<const Archetype*, SceneObject> defaults;   // one archetypeDefaults() per archetype per call
+    for (auto& o : objects) {
+        if (!o.archetype) { o.overrideMask = 0; continue; }
+        auto it = defaults.find(o.archetype);
+        if (it == defaults.end()) it = defaults.emplace(o.archetype, archetypeDefaults(*o.archetype)).first;
+        o.overrideMask = diffArchFields(o, it->second) & ArchField::Overridable;
     }
 }

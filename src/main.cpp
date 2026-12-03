@@ -26,6 +26,7 @@
 #include "render/TextureCache.hpp"
 #include "game/Camera.hpp"
 #include "scene/DefaultGround.hpp"
+#include "scene/ArchetypeCache.hpp"
 
 static const int WIDTH  = 800;
 static const int HEIGHT = 600;
@@ -125,6 +126,7 @@ int main() {
 
     MeshCache    meshCache;
     TextureCache texCache;
+    ArchetypeCache archCache(meshCache, texCache, exeDir());   // *.arch next to the exe
 
     std::vector<SceneObject> objects;
     objects.push_back(makeDefaultGround(meshCache, texCache, exeDir()));
@@ -235,7 +237,7 @@ int main() {
         }
 
         sceneUI.draw(state.cursorLocked, state.useAffineMapping, state.useNormalMap,
-                     state.noclip, exeDir(), meshCache, texCache, objects, player.position,
+                     state.noclip, exeDir(), meshCache, texCache, archCache, objects, player.position,
                      spawnPos);
         sceneUI.drawViewport(state.cursorLocked, view, proj, objects);
 
