@@ -25,6 +25,7 @@
 #include "MeshCache.hpp"
 #include "TextureCache.hpp"
 #include "Camera.hpp"
+#include "DefaultGround.hpp"
 
 static const int WIDTH  = 800;
 static const int HEIGHT = 600;
@@ -125,20 +126,9 @@ int main() {
     MeshCache    meshCache;
     TextureCache texCache;
 
-    SceneObject platform;
-    platform.label    = "Ground";
-    platform.meshPath = ASSET_PATH;
-    platform.texPath  = "bricks_color.jpg";
-    platform.mesh  = &meshCache.get(exePath(ASSET_PATH));
-    if (!platform.mesh->vao) { glfwTerminate(); return 1; }
-    platform.tex     = &texCache.get(exePath("bricks_color.jpg"));
-    platform.pos     = glm::vec3(0.0f, -1.0f, -5.0f);
-    platform.rot     = glm::vec3(90.0f, 0.0f, 0.0f);
-    platform.scale   = glm::vec3(20.0f, 20.0f, 0.2f);
-    platform.texTile = 4.0f;
-    platform.rebuildTransform();
-
     std::vector<SceneObject> objects;
+    objects.push_back(makeDefaultGround(meshCache, texCache, exeDir()));
+    if (!objects[0].mesh->vao) { glfwTerminate(); return 1; }
 
     {
         SceneObject obj;
@@ -168,8 +158,8 @@ int main() {
     rd.setInt("uTex", 0);
     rd.setInt("uNormalMap", 1);
 
-    float platformTopY = platform.worldAABB().second.y;
-    Player player(glm::vec3(0.0f, platformTopY + 0.1f, -5.0f));
+    float groundTopY = objects[0].worldAABB().second.y;
+    Player player(glm::vec3(0.0f, groundTopY + 0.1f, -5.0f));
 
     // ── Main loop ────────────────────────────────────────────────────────────
     double prevTime      = glfwGetTime();
@@ -222,7 +212,7 @@ int main() {
             ctrl.up      = glfwGetKey(win, GLFW_KEY_E)     == GLFW_PRESS;
             ctrl.down    = glfwGetKey(win, GLFW_KEY_Q)     == GLFW_PRESS;
         }
-        player.update(ctrl, dt, camera.azimuth, platform, objects, state.noclip);
+        player.update(ctrl, dt, camera.azimuth, objects, state.noclip);
 
         glm::vec3 eye     = player.eyePosition();
         glm::vec3 lookDir = camera.lookDir();
@@ -244,8 +234,9 @@ int main() {
         }
 
         sceneUI.draw(state.cursorLocked, state.useAffineMapping, state.useNormalMap,
-                     state.noclip, exeDir(), meshCache, texCache, platform, objects, player.position,
+                     state.noclip, exeDir(), meshCache, texCache, objects, player.position,
                      spawnPos);
+        sceneUI.drawViewport(state.cursorLocked, view, proj, objects);
 
         if (sceneUI.hasPendingSpawn) {
             spawnPos = sceneUI.pendingSpawn;
@@ -279,9 +270,8 @@ int main() {
         rd.setVec3Array("u_LightColor", lightCol.data(), lightCount);
 
         // ── Instanced rendering ───────────────────────────────────────────────
-        // Collect mesh objects only (platform + non-light scene objects).
+        // Collect mesh objects only (lights are not drawn).
         std::vector<const SceneObject*> drawList;
-        drawList.push_back(&platform);
         for (auto& obj : objects)
             if (obj.type == SceneObject::Type::Mesh) drawList.push_back(&obj);
 

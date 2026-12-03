@@ -10,6 +10,8 @@ NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia ./build/cube_renderer
 ```
 Assets and shaders are copied to the build dir by CMake (`configure_file ... COPYONLY`). Re-run CMake after adding new assets.
 
+**"Window creation failed" on launch** — the NVIDIA dGPU is off. This laptop (ASUS, `supergfxctl`) can be in `Integrated` mode, which removes the NVIDIA GPU from the PCI bus (`nvidia-smi` fails, boot log shows `NVRM: No NVIDIA GPU found`); the `__GLX_VENDOR_LIBRARY_NAME=nvidia` env var then makes GLX context creation fail. Either run `./build/cube_renderer` without the NV env vars (AMD Radeon 880M/890M iGPU handles GL 3.3 fine), or `supergfxctl -m Hybrid` + log out/in. Check with `supergfxctl -g`.
+
 ## File structure
 ```
 src/
@@ -24,9 +26,13 @@ src/
   TextureCache.hpp  # TextureCache: loads each texture path once, returns stable const Texture& (std::map)
   InstanceData.hpp  # InstanceData: 120-byte per-instance GPU struct (model mat4 + normalMat mat3 + tileSize + diffuseColor + useVertexColor)
   SceneObject.hpp   # SceneObject: meshPath/texPath/normalTexPath + non-owning Mesh*/Texture* + TRS + diffuseColor/useVertexColor + groupName; rebuildTransform(), worldAABB()
-  SceneEditor.hpp   # SceneEditor: draw(platform, objects, texCache, exeDir); per-object collapsing UI with rename, flat color, texture/normal swap, group, collidable, undo, delete
+  SceneEditor.hpp   # SceneEditor: draw(objects, texCache, exeDir); per-object collapsing UI with rename, flat color, texture/normal swap, group, collidable, delete
+  UndoHistory.hpp   # UndoHistory: multi-level undo/redo (100 steps) via per-frame change detection — no explicit snapshot calls
   Dialogs.hpp       # SaveDialog, LoadDialog, AddDialog, SpawnDialog — each owns state + open()/draw()
   SceneUI.hpp       # SceneUI: main menu bar (File/Edit/Add/View) + FPS overlay + Scene window; ~268 lines
+  Gizmo.hpp         # TransformGizmo: ImGuizmo move/rotate/scale on selected object; writes back pos/rot/scale (YXZ Euler extraction)
+  Picking.hpp       # Viewport click-to-select: screen ray vs mesh triangles (model space, two-sided) + light markers picked in screen space; drawLightMarkers()
+  DefaultGround.hpp # makeDefaultGround(): the starter ground tile as a regular SceneObject (startup + File → New Scene)
   EditorWidgets.hpp # fileListItems(): shared ImGui file picker (Selectable per file matching extensions)
   SceneSerializer.hpp # SceneSerializer: save/load vector<SceneObject> to/from INI-style scene.txt
   stb_image.cpp     # STB_IMAGE_IMPLEMENTATION translation unit
@@ -59,6 +65,7 @@ toolchain-mingw.cmake
 | Assimp | v5.3.1 | FBX + OBJ importers (`ASSIMP_BUILD_FBX_IMPORTER ON`, `ASSIMP_BUILD_OBJ_IMPORTER ON`) |
 | ImGui | v1.91.8 | FetchContent_Populate (no CMakeLists), sources added via target_sources |
 | stb | master | header-only, stb_image.cpp provides the implementation TU |
+| ImGuizmo | 1.10 | FetchContent_Populate; sources live in `src/` (`src/ImGuizmo.cpp` added via target_sources) |
 
 ## Key architecture decisions
 
@@ -71,6 +78,7 @@ toolchain-mingw.cmake
 - Stores `boundsMin`/`boundsMax` in model-local space for AABB collision.
 - Stores `defaultDiffuse` — reads `AI_MATKEY_COLOR_DIFFUSE` (`Kd`) from the first Assimp material on load; defaults to white if absent. Used to auto-fill `SceneObject::diffuseColor` in AddDialog.
 - Vertex layout: `vec3 position, vec3 normal, vec2 uv` (stride = 8 floats), attribs 0, 1, 2.
+- Keeps a CPU copy of the geometry (`cpuPositions`, `cpuIndices`, model space) for ray picking; moved along in the move ctor/assignment.
 
 ### RenderDevice
 - Thin stateful wrapper around raw OpenGL. One instance lives in `main()`.
@@ -102,7 +110,7 @@ toolchain-mingw.cmake
 - Copyable (`= default`; shallow copy is safe since all pointers are non-owning). Safe to store in `std::vector<SceneObject>` and snapshot for undo.
 
 ### SceneEditor
-- `draw(SceneObject& platform, vector<SceneObject>& objects, TextureCache&, exeDir)` — renders platform UI first (always visible, no delete), then groups, then ungrouped objects.
+- `draw(vector<SceneObject>& objects, TextureCache&, exeDir)` — renders groups, then ungrouped objects. The ground is an ordinary object (no special section).
 - Per-object `renderObj_()` renders collapsing headers with:
   - **Inline rename**: double-click header → `InputText` with live clash detection (red field) and Enter/click-away commit. Escape cancels.
   - **Position/Rotation/Scale** tree nodes with DragFloat widgets.
@@ -111,39 +119,60 @@ toolchain-mingw.cmake
   - **Group** field: `TextDisabled` display + "Set" button → `InputText` with Enter/Escape handling.
 - **Selection**: `selectedIdx_` (public int, -1 = none). Selected header rendered with `HeaderActive` tint.
 - **Group rename**: double-click group header → `InputText`; Enter renames all objects in the group.
-- **Undo**: `undoObjects_` + `hasUndo_` (public). Snapshot saved before delete; consumed by `SceneUI`.
 - **Delete**: `-` SmallButton triggers a `BeginPopupModal` confirm; adjusts `selectedIdx_`, `editingLabelIdx_`, `groupEditIdx_` after erase.
 
 ### Dialogs
 - All dialog structs live in `Dialogs.hpp`. Convention: `void open(...)` sets a deferred `wantOpen_` flag; `draw()` calls `ImGui::OpenPopup` when the flag is set (so `open()` is safe to call from any ID-stack scope, e.g. the main menu bar) and returns `bool` true on confirm (SpawnDialog) or void (others). All four dialogs use this same deferred pattern.
 - `SaveDialog` — filename input, saves via `SceneSerializer::save`.
 - `LoadDialog` — scrollable `.txt` picker + filename input, loads via `SceneSerializer::load`, stores `error` string for caller to display.
-- `AddDialog` — mesh picker (`.fbx`/`.obj`), texture picker (`.jpg`/`.jpeg`/`.png`; defaults to `bricks_color.jpg`), label input (auto-filled from mesh stem). On add: auto-numbers duplicate labels, sets `obj.diffuseColor = obj.mesh->defaultDiffuse`, spawns at `playerPos` with `rot=(90,0,0)`, saves undo snapshot.
+- `AddDialog` — mesh picker (`.fbx`/`.obj`), texture picker (`.jpg`/`.jpeg`/`.png`; defaults to `bricks_color.jpg`), label input (auto-filled from mesh stem). On add: auto-numbers duplicate labels, sets `obj.diffuseColor = obj.mesh->defaultDiffuse`, spawns at `playerPos` with `rot=(90,0,0)`.
 - `SpawnDialog` — DragFloat XYZ + "Use Player Position" shortcut; returns true on confirm.
 
 ### SceneUI
 - Header-only class (`SceneUI.hpp`, ~268 lines) that orchestrates the full ImGui UI.
-- Owns: `SceneEditor editor_`, `SpawnDialog spawn_`, `SaveDialog save_`, `LoadDialog load_`, `AddDialog add_`, `ImGuiStyle defaultStyle_`, `scaleIdx_`, `showFps_`, `Clipboard clipboard_`, `bool clipboardValid_`.
+- Owns: `SceneEditor editor_`, `SpawnDialog spawn_`, `SaveDialog save_`, `LoadDialog load_`, `AddDialog add_`, `ImGuiStyle defaultStyle_`, `scaleIdx_`, `showFps_`, `Clipboard clipboard_`, `bool clipboardValid_`, `TransformGizmo gizmo_`, `UndoHistory history_`.
 - Public: `glm::vec3 pendingSpawn`; `bool hasPendingSpawn` — set by LoadDialog and SpawnDialog; read+cleared by `main.cpp` each frame.
 - `init(const ImGuiStyle&)` — call once after `ImGui::CreateContext()`.
-- `draw(cursorLocked, useAffineMapping&, useNormalMap&, noclip&, exeDir, meshCache, texCache, platform, objects, playerPos, spawnPos&)` — early-return if cursor locked.
+- `draw(cursorLocked, useAffineMapping&, useNormalMap&, noclip&, exeDir, meshCache, texCache, objects, playerPos, spawnPos&)` — early-return if cursor locked.
 - **Main menu bar** (always drawn when unlocked):
-  - **File**: New Scene (clears objects, saves undo), Save Scene, Load Scene.
-  - **Edit**: Undo (Ctrl+Z), Copy (Ctrl+C), Paste (Ctrl+V) with enabled state tied to selection/clipboard; Set Spawn Point… (opens SpawnDialog).
-  - **Add**: Object… (opens AddDialog), Point Light (calls `addLight()` helper — spawns a light at the player with a unique label + undo snapshot).
+  - **File**: New Scene (clears objects, re-adds default ground), Save Scene, Load Scene.
+  - **Edit**: Undo (Ctrl+Z), Redo (Ctrl+Y / Ctrl+Shift+Z), Copy (Ctrl+C), Paste (Ctrl+V) with enabled state tied to selection/clipboard; Set Spawn Point… (opens SpawnDialog).
+  - **Add**: Object… (opens AddDialog), Point Light (calls `addLight()` helper — spawns a light at the player with a unique label).
   - **View**: FPS Counter toggle, Retro Texture Warp, Normal Mapping, Noclip, UI Scale submenu (Small/Medium/Large).
 - All scene-authoring triggers live in the menu bar; the Scene window is now a pure inspector.
 - **FPS overlay** — frameless semi-transparent window pinned below menu bar; toggled via View menu.
 - **Scene window** — `AlwaysAutoResize`; contains load error text, the four dialog `draw()` bodies (Save/Load/Add/Spawn popups — invoked every frame so their modals can render), then `SceneEditor`.
-- **Copy/paste**: `Clipboard` struct holds `meshPath`, `texPath`, `label`, `groupName`, `pos`, `rot`, `scale`, `diffuseColor`, `texTile`, `collidable`, `useVertexColor`. Ctrl+C/V/Z handled via both menu items and keyboard shortcuts (guarded by `!io.WantTextInput`).
+- **Copy/paste**: `Clipboard` struct holds `meshPath`, `texPath`, `label`, `groupName`, `pos`, `rot`, `scale`, `diffuseColor`, `texTile`, `collidable`, `useVertexColor`. Ctrl+C/V/Z/Y handled via both menu items and keyboard shortcuts (guarded by `!io.WantTextInput`).
 
 ### SceneSerializer
-- `save(filePath, platform, objects, spawnPos)` / `load(filePath, meshCache, texCache, platform, objects, spawnPos)` — header-only, no new dependencies.
-- INI-style format: top-level `spawn=x y z`, then `[platform]` section (exactly one), then `[object]` sections.
+- `save(filePath, objects, spawnPos)` / `load(filePath, meshCache, texCache, objects, spawnPos)` — header-only, no new dependencies.
+- INI-style format: top-level `spawn=x y z`, then `[object]` sections. Legacy `[platform]` sections (older files) load as an ordinary object; saves never write `[platform]`.
 - Fields per section: `label`, `mesh`, `tex`, `pos`, `rot`, `scale`, `tile`, `collidable`, `flatColor`, `diffuse`, `normalTex`, `group`.
 - Asset paths are basenames; resolved relative to the scene file's directory (= exe dir) on load.
-- Load clears `objects`, overwrites `platform`, and sets `spawnPos`. Missing `spawn=` or `[platform]` leaves those params unchanged (backward-compatible with old files).
+- Load clears `objects` and sets `spawnPos`. Missing `spawn=` leaves `spawnPos` unchanged.
 - Returns `bool` — `false` if file not found; caller checks `mesh->vao == 0` per object to detect missing FBX.
+
+### TransformGizmo
+- Owned by `SceneUI` (`gizmo_`); drawn from `SceneUI::drawViewport(cursorLocked, view, proj, objects)`, called from `main.cpp` right after `sceneUI.draw()`. Acts on `editor_.selectedIdx_`.
+- Never stores the raw ImGuizmo matrix — writes back only the component being edited: translate → `pos` (`m[3]`), scale → column lengths (sign preserved), rotate → `eulerYXZDegrees()`, the inverse of `rebuildTransform()`'s Ry·Rx·Rz. At gimbal lock (|rot.x| = 90°, the default for added pieces) it keeps the old Z and solves Y so values don't jump.
+- Point lights: translate only (gizmo built from `translate(pos)`).
+- Undo: handled by `UndoHistory::track()`; `draw()` returns true while dragging, which `drawViewport` passes as "edit in progress" (ImGuizmo's own `IsUsing()` can go stale if the gizmo isn't drawn), so a whole drag = one step.
+- Translate/Rotate use World axes unless "Local Space" is on; Scale is always local (ImGuizmo limitation).
+
+### UndoHistory (multi-level undo/redo)
+- Owned by `SceneUI` (`history_`). Two `std::deque<vector<SceneObject>>` stacks, capped at `kMaxSteps = 100`; a new edit clears redo.
+- **Change detection, not explicit snapshots.** `track(objects, editInProgress)` runs once per frame at the end of `SceneUI::drawViewport()`. It keeps `settled_` (scene as of the last frame with no edit in progress). If nothing is in progress (`!ImGui::IsAnyItemActive()` and gizmo not dragging) and `objects` differs from `settled_` (field-by-field `sameObj`), `settled_` is pushed as one undo step.
+- Consequence: *every* path that changes `objects` is undoable with no extra code — Scene-window widgets (drags, renames, colors, texture/normal picks, checkboxes, group edits), Add/Paste/Delete/Add Light, New Scene, Load Scene, gizmo. A continuous drag or a typing session collapses into one step.
+- **When adding a new editable `SceneObject` field, add it to `UndoHistory::sameObj()`** or edits to it won't be recorded.
+- `undo()`/`redo()` set `settled_` to the restored state so the restore itself isn't recorded. `SceneUI::doUndoRedo()` re-selects the previously selected object by label if it still exists.
+- Not undone: spawn point, View-menu toggles (they aren't in `objects`).
+
+### Viewport selection (Picking.hpp)
+- `SceneUI::drawViewport()` order each frame: light markers → gizmo (if enabled + selection) → click-to-select.
+- Left-click picks only when `!io.WantCaptureMouse` (not over any ImGui window/menu/popup) and the gizmo isn't hovered/dragged (`gizmo_.active()`). Clicking empty space deselects.
+- Lights first: nearest marker within 11 px of the cursor wins (markers draw on top). Otherwise the ray is transformed into each mesh's model space (unnormalized dir, so t stays in world units), AABB early-out, then Möller–Trumbore over all triangles, two-sided. Nearest t wins — exact silhouettes, so empty air inside a ramp's bounding box doesn't select it.
+- Light markers: filled circle in the light's color on `ImGui::GetBackgroundDrawList()` (over the 3D scene, under ImGui windows); yellow ring when selected. Only shown while the cursor is unlocked.
+- On viewport selection, `editor_.revealSelected_` opens the selected object's group header in the Scene window for one frame.
 
 ### Camera
 - `Camera` owns: `azimuth`, `elevation`, `mouseSens` (public), and private `locked_`/`firstMouse_`/`lastX_`/`lastY_`.
@@ -157,7 +186,7 @@ toolchain-mingw.cmake
 ### Player
 - Collision: **axis-separated** horizontal AABB — tests `testX` (move only X, keep old Z) and `testZ` (move only Z, keep old X) independently. Blocked axis reverts; unblocked axis slides. Enables wall-sliding without stopping dead.
 - `blockedBy[]` vector (one bool per object): objects that triggered horizontal collision are excluded from the landing check that same frame, preventing snap-up/fall oscillation when standing against a wall.
-- Landing: checks feet Y against platform top / object top within XZ footprint, skipping any `blockedBy[i]` objects.
+- Landing: checks feet Y against each collidable object's top within its XZ footprint, only if the player was on/above that top last frame, skipping any `blockedBy[i]` objects. No special ground case — the ground is just an object.
 - Respawn: falls below `FALL_LIMIT = -20.0f` → teleport to `spawnPos_`.
 - `eyePosition()` = `position + (0, 1.6, 0)`.
 - `dt` is clamped to `0.05f` (20 fps floor) in `main.cpp` before passing to `player.update()`.
@@ -171,7 +200,7 @@ toolchain-mingw.cmake
 - Normal orientation: `geomN = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0)` — corrects for FBX winding without backface culling.
 
 ### Instanced rendering
-- All scene objects (platform + `objects` vector) are rendered in one grouped pass — one `glDrawElementsInstanced` per unique **(mesh, colorTex, normalTex) triple**.
+- All mesh objects in `objects` (lights skipped) are rendered in one grouped pass — one `glDrawElementsInstanced` per unique **(mesh, colorTex, normalTex) triple**.
 - Grouping key: `std::tuple<const Mesh*, const Texture*, const Texture*>` — per-object normal map is part of the key, so objects with different normal maps get separate draw calls.
 - `InstanceData` struct (**120 bytes**, verified by `static_assert`):
   - `float model[16]` — mat4, offset 0
@@ -229,19 +258,19 @@ toolchain-mingw.cmake
 ### ImGui UI layout (Tab to unlock cursor)
 - **Main menu bar** — always visible when cursor unlocked:
   - **File**: New Scene, Save Scene, Load Scene
-  - **Edit**: Undo (Ctrl+Z), Copy (Ctrl+C), Paste (Ctrl+V), Set Spawn Point…
+  - **Edit**: Undo (Ctrl+Z), Redo (Ctrl+Y), Copy (Ctrl+C), Paste (Ctrl+V), Set Spawn Point…
   - **Add**: Object…, Point Light
-  - **View**: FPS Counter, Retro Texture Warp, Normal Mapping, Noclip (Q/E up/down), UI Scale (Small/Medium/Large)
+  - **View**: FPS Counter, Retro Texture Warp, Normal Mapping, Noclip (Q/E up/down), Transform Gizmo toggle, Gizmo Mode (Move/Rotate/Scale, Local Space), UI Scale (Small/Medium/Large)
 - **FPS overlay** — frameless semi-transparent window pinned below menu bar; toggled via View menu.
 - **Scene window** — `AlwaysAutoResize`; sections top-to-bottom:
   1. Red error text if last load failed
   2. The four dialog `draw()` bodies (Save/Load/Add/Spawn — no visible widgets until their popup opens)
-  3. `SceneEditor` (platform + per-object collapsing headers)
+  3. `SceneEditor` (groups + per-object collapsing headers)
 - **Save dialog** (`BeginPopupModal`) — filename input (no `.txt`), preview line, Save/Cancel.
 - **Load dialog** — scrollable `.txt` list + filename input, Load/Cancel. On load failure: file-not-found or list of meshes with `vao == 0`.
 - **Add Object dialog** — scrollable mesh picker (`.fbx`/`.obj`) + scrollable texture picker + label input. Add disabled until mesh selected. New object: `rot=(90,0,0)`, `scale=(1,1,1)`, diffuse auto-loaded from MTL.
 - **Spawn dialog** — DragFloat XYZ + "Use Player Position" shortcut, Set/Cancel.
-- **Keyboard shortcuts** (active when `!io.WantTextInput`): Ctrl+C, Ctrl+V, Ctrl+Z.
+- **Keyboard shortcuts** (active when `!io.WantTextInput`): Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z, 1/2/3 gizmo mode.
 
 ### Controls
 | Key | Action |
@@ -252,10 +281,15 @@ toolchain-mingw.cmake
 | Tab | Toggle cursor lock / show ImGui UI |
 | F1 | Wireframe debug mode (also prints pos/collision/grounded 1×/sec) |
 | Q/E | Descend/Ascend (noclip mode only) |
+| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / Redo (cursor unlocked) |
+| Left-click (cursor unlocked) | Select object / light under cursor; empty space deselects |
+| 1/2/3 | Gizmo Move/Rotate/Scale (cursor unlocked) |
+| Ctrl (hold while dragging) | Snap gizmo: 0.5 units / 15° / 0.1 scale |
 | Escape | Quit |
 
 ## Implemented features
-- ~~**Save/load scene**~~: `SceneSerializer.hpp`, INI-style `.txt` next to the exe. Saves spawn, platform, and all scene objects. Load restores all three.
+- ~~**Modular ground**~~: no special `platform` object. The ground is `objects[0]` at startup (from `makeDefaultGround()`); it can be moved, deleted, copied, gizmo'd, grouped. File → New Scene clears objects and re-adds a default ground tile.
+- ~~**Save/load scene**~~: `SceneSerializer.hpp`, INI-style `.txt` next to the exe. Saves spawn and all scene objects (ground included).
 - ~~**Add Object in-editor**~~: "Add Object" button opens FBX picker popup; spawns at player position with auto-numbered label.
 - ~~**Instanced rendering**~~: groups by (mesh, colorTex, normalTex) triple, one `glDrawElementsInstanced` per group. 120-byte `InstanceData`; per-instance attribs 3–12; lazy VAO augmentation.
 - ~~**OBJ support**~~: `ASSIMP_BUILD_OBJ_IMPORTER ON`. OBJ meshes load and render. `modular_terrain_collection/` contains 100+ beach/cave terrain OBJs with 35 flat-color Kd-only materials.
@@ -263,6 +297,65 @@ toolchain-mingw.cmake
 - ~~**Per-object normal maps**~~: `normalTexPath`/`normalTex` on `SceneObject`; selectable per-object in editor; normal map is part of the instanced group key; falls back to scene default.
 - ~~**Main menu bar**~~: File/Edit/View menus replacing in-window buttons and checkboxes; keyboard shortcuts (Ctrl+C/V/Z) wired through both menu items and direct key handling.
 - ~~**N point lights**~~: `SceneObject::Type` enum (`Mesh`, `PointLight`). Lights live in `objects` vector alongside meshes. Player headlight is always index 0; scene lights collected each frame and uploaded as `u_LightPos[16]` / `u_LightColor[16]` (pre-multiplied `color * intensity`) uniform arrays. Fragment shader loops over `u_LightCount`. Editor shows position/color/intensity UI for lights. Serialized as `type=light` sections (no mesh/tex fields). Added via **Add → Point Light** (`SceneUI::addLight()`). Lights excluded from instanced draw list and don't collide.
+
+## TODO
+- **Archetypes + ArchetypeCache (next big feature — before scripting).** Data-driven object types with single inheritance, like Unity prefab variants / Godot inherited scenes / HPL `.ent` files. Chosen over C++ subclasses (`class Coin : SceneObject`) because:
+  - **Instancing:** archetype instances share the same cached `Mesh*`/`Texture*` → automatically one `glDrawElementsInstanced` per (mesh, tex, normalTex) group. Per-instance overrides of color/tile/transform live in `InstanceData` and don't split batches. Virtual per-subclass `draw()`/`update()` and `vector<unique_ptr<Base>>` would fight batching and scatter objects across the heap.
+  - **RAII/ownership:** fits the existing rule "caches own, objects hold non-owning pointers". `SceneObject` stays a flat, copyable value → `UndoHistory` snapshots, clipboard, and serializer keep working (polymorphic objects would need virtual `clone()` + deep copies).
+  - **No recompile per new type:** new props are data files.
+
+  **Design**
+  - **Archetype file** (`*.arch`, INI style like scene files, lives next to the exe):
+    ```ini
+    parent=pickup          # optional single inheritance
+    mesh=coin.fbx
+    tex=bricks_color.jpg
+    scale=0.5 0.5 0.5
+    collidable=0
+    trigger=1              # (planned) non-solid overlap volume
+    script=coin.py         # (later, scripting)
+    var.value=1            # custom key/values for scripts
+    ```
+    Any `SceneObject` field may appear; absent fields inherit from the parent (or engine defaults).
+  - **`Archetype` struct:** name, `const Archetype* parent` (non-owning), a set of *defined* fields (which keys this file sets) + their values, `vars` map. Copyable plain data.
+  - **`ArchetypeCache`:** same pattern as `MeshCache`/`TextureCache` — `std::map<std::string, Archetype>` so references stay stable; `get(name)` loads once and recursively loads the parent; detects parent cycles (error + treat as no parent). Resolves `mesh`/`tex` through `MeshCache`/`TextureCache`, so GPU resources stay owned by those caches. `reload(name)` for editing.
+  - **`SceneObject` additions:** `std::string archetypeName` + non-owning `const Archetype* archetype` (nullptr = plain object, current behavior); `uint32_t overrideMask` (bit per overridable field: mesh, tex, normalTex, rot, scale, tile, collidable, flatColor, diffuse, intensity, …; pos is always per-instance); `uint32_t id` (stable object ID — prerequisite, see below).
+  - **Resolve-on-change, not per frame:** `resolve(obj)` walks engine defaults → archetype chain (root first) → instance overrides, and writes final values into the ordinary flat fields (`mesh`, `tex`, `scale`, `diffuseColor`, …), then `rebuildTransform()`. Called on load, add, paste, override revert, and for every instance when an archetype changes. Render loop, `Player` collision, and picking keep reading flat fields only → zero per-frame cost, no renderer changes.
+  - **Override tracking:** editing a field in the Scene window (or gizmo rotate/scale) sets its bit in `overrideMask`. Move (pos) never counts as an override.
+  - **Serialization (delta):** an instance writes `archetype=coin`, `id`, `label`, `pos`, plus only fields whose override bit is set. Plain objects (no archetype) save exactly as today → old scenes load unchanged. On load: set fields from file, mark them overridden, `resolve()`.
+  - **Editor UI:**
+    - Add dialog: second list of `*.arch` archetypes alongside raw meshes.
+    - Scene window: show `archetype: coin` under the header; overridden fields marked (e.g. colored label) with a per-field "Revert" (clears bit, re-resolves).
+    - "Apply to Archetype": write the instance's overridden fields into the `.arch` file, clear its bits, re-resolve all instances.
+    - "Create Archetype from Object": save a plain object's fields as a new `.arch` and convert it to an instance.
+    - Archetype editor window (later): edit an archetype directly; live-updates all instances.
+  - **Undo:** add `archetypeName` + `overrideMask` (+ `id`) to `UndoHistory::sameObj()`. Archetype *file* edits aren't in `objects`, so they're not undoable by the current history — either snapshot archetype state alongside objects or accept it as non-undoable (decide when implementing).
+  - **Copy/paste:** clipboard carries `archetypeName` + `overrideMask`; paste resolves through the cache. Simplest: make the clipboard a `SceneObject` copy instead of the hand-maintained `Clipboard` struct.
+
+  **Build order**
+  1. **Stable object IDs** — `uint32_t id` on `SceneObject`, monotonically assigned (`nextId_` in scene), serialized, preserved through undo/paste-as-new-ID. Needed by archetypes, scripting (`find`, references between objects), and robust selection (select by ID instead of index/label).
+  2. `Archetype` + `ArchetypeCache` + `resolve()` (load-only; hand-written `.arch` files).
+  3. Delta serialization + override mask.
+  4. Editor: Add-from-archetype, override markers, Revert, Apply to Archetype, Create Archetype.
+  5. `var.*` custom variables (feeds scripting).
+  6. Then scripting attaches per-archetype (`script=` field).
+
+  **Out of scope for now:** nested archetypes (an archetype containing child objects — Unity's nested prefabs), multiple inheritance, an ECS/SoA data layout (only worth it at tens of thousands of objects), Source-style I/O wiring (scripts cover it).
+
+- **Python scripting hook (after archetypes).** Goal: let gameplay be defined in scripts rather than hard-coded prop types, so any interaction (coins, spikes, keys/doors, moving platforms, triggers, custom rules) can be written without touching C++.
+  - Embed CPython via **pybind11** (`pybind11::embed`, FetchContent) — needs a Python dev install on Linux and a bundled embeddable Python on the Windows/MinGW build; check that cross-compile story early (alternatives if it's painful: pocketpy — header-only Python-like — or Lua/sol2).
+  - `script` field set primarily on archetypes (`script=coin.py`), overridable per instance like any other field; add it to `UndoHistory::sameObj`. Scripts live next to the exe like other assets. Script vars come from the archetype's `var.*` entries.
+  - Script API sketch: callbacks `on_start(self)`, `on_update(self, dt)`, `on_touch(self, other)` / `on_player_enter(self)` / `on_player_exit(self)`; engine module exposing the object (pos/rot/scale/color/visible/collidable, read-write), the player (pos, velocity, respawn), `find(label)`, `spawn(...)`, `destroy(obj)`, per-object `state` dict, simple global vars.
+  - Engine side: player-vs-object overlap events (AABB, already computed in `Player`), a non-solid trigger flag (overlaps but doesn't collide), deferred spawn/destroy (don't mutate `objects` mid-iteration), and stable object IDs instead of vector indices (indices shift on delete/undo).
+  - Edit vs play: scripts should only run in a "Play" mode started from a snapshot of `objects`, and stopping restores the snapshot — otherwise script mutations end up in undo history and saved scenes.
+  - Hot-reload scripts on file change; print Python errors to an in-editor console instead of crashing.
+
+## Known issues / gotchas
+- **Deleting every ground tile = endless fall.** Player drops below `FALL_LIMIT`, respawns, falls again. Recover with Ctrl+Z, File → New Scene, or noclip.
+- **Landing requires being above the top last frame.** With no special ground case, falling into the side of the ground (below its top) drops you through instead of popping up. Normal walking/jumping is unaffected.
+- **Startup position ignores the saved spawn.** `main.cpp` still starts the player at `(0, groundTopY + 0.1, -5)` from `objects[0]`; only loading a scene / Set Spawn Point applies `spawnPos`.
+- **Gizmo rotate rewrites Euler angles.** Values are equivalent but may be re-expressed (range [-180,180], X in [-90,90]); at |rot.x| = 90° Z is kept and Y solved.
+- **`imgui.ini` is tracked** but just holds window layout from the last run — usually leave it out of commits.
 
 ## Asset library (assets/Pieces/)
 Binary FBX files (`Kaydara FBX Binary`). 79 pieces total:

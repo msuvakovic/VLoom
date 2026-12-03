@@ -11,7 +11,7 @@
 
 // Simple INI-style scene format:
 //   spawn=x y z       — player spawn point (top-level, before any section)
-//   [platform]        — exactly one; saves the ground object state
+//   [platform]        — legacy (pre-modular-ground) files only; loaded as a regular [object]
 //   [object]          — one per scene object
 //   label=Ramp
 //   mesh=ramp1.fbx
@@ -27,7 +27,7 @@
 namespace SceneSerializer {
 
 inline bool save(const std::string& filePath,
-                 const SceneObject& platform, const std::vector<SceneObject>& objects,
+                 const std::vector<SceneObject>& objects,
                  glm::vec3 spawnPos) {
     std::ofstream f(filePath);
     if (!f) { std::cerr << "Scene save failed: " << filePath << '\n'; return false; }
@@ -35,8 +35,8 @@ inline bool save(const std::string& filePath,
     f << "spawn=" << spawnPos.x << ' ' << spawnPos.y << ' ' << spawnPos.z << '\n';
     f << '\n';
 
-    auto writeObj = [&](const SceneObject& obj, bool isPlatform) {
-        f << (isPlatform ? "[platform]\n" : "[object]\n");
+    auto writeObj = [&](const SceneObject& obj) {
+        f << "[object]\n";
         if (obj.type == SceneObject::Type::PointLight) {
             f << "type=light\n";
             f << "label="     << obj.label << '\n';
@@ -61,8 +61,7 @@ inline bool save(const std::string& filePath,
         f << '\n';
     };
 
-    writeObj(platform, true);
-    for (const auto& obj : objects) writeObj(obj, false);
+    for (const auto& obj : objects) writeObj(obj);
 
     std::cout << "Scene saved: " << filePath << " (" << objects.size() << " objects)\n";
     return true;
@@ -70,7 +69,7 @@ inline bool save(const std::string& filePath,
 
 inline bool load(const std::string& filePath,
                  MeshCache& meshCache, TextureCache& texCache,
-                 SceneObject& platform, std::vector<SceneObject>& objects,
+                 std::vector<SceneObject>& objects,
                  glm::vec3& spawnPos) {
     std::ifstream f(filePath);
     if (!f) { std::cerr << "Scene load failed: " << filePath << '\n'; return false; }
@@ -81,7 +80,7 @@ inline bool load(const std::string& filePath,
         return (dir / name).string();
     };
 
-    // Accumulate fields for the current object, then flush into vector or platform.
+    // Accumulate fields for the current object, then flush into the vector.
     struct Pending {
         std::string label, meshPath, texPath, normalTexPath, groupName;
         glm::vec3 pos{0.0f}, rot{0.0f}, scale{1.0f};
@@ -92,7 +91,6 @@ inline bool load(const std::string& filePath,
         bool useVertexColor = false;
         bool isLight    = false;
         bool active     = false;
-        bool isPlatform = false;
     } cur;
 
     auto flush = [&]() {
@@ -105,7 +103,7 @@ inline bool load(const std::string& filePath,
             obj.diffuseColor   = cur.diffuseColor;
             obj.lightIntensity = cur.intensity;
             obj.collidable     = false;
-            if (!cur.isPlatform) objects.push_back(std::move(obj));
+            objects.push_back(std::move(obj));
             cur = {};
             return;
         }
@@ -128,8 +126,8 @@ inline bool load(const std::string& filePath,
         obj.diffuseColor   = cur.diffuseColor;
         obj.groupName      = cur.groupName;
         obj.rebuildTransform();
-        if (cur.isPlatform) platform = std::move(obj);
-        else                objects.push_back(std::move(obj));
+        if (obj.label.empty()) obj.label = "Ground";   // legacy [platform] without a label
+        objects.push_back(std::move(obj));
         cur = {};
     };
 
@@ -137,8 +135,8 @@ inline bool load(const std::string& filePath,
     std::string line;
     while (std::getline(f, line)) {
         if (line.empty() || line[0] == '#') continue;
-        if (line == "[platform]") { flush(); cur.active = true; cur.isPlatform = true;  continue; }
-        if (line == "[object]")   { flush(); cur.active = true; cur.isPlatform = false; continue; }
+        // Legacy [platform] sections become ordinary objects (listed first, as before).
+        if (line == "[platform]" || line == "[object]") { flush(); cur.active = true; continue; }
         if (!cur.active) {
             // top-level keys (before any section)
             auto eq2 = line.find('=');

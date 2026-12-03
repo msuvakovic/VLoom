@@ -16,6 +16,10 @@ public:
     glm::vec3 boundsMax      = glm::vec3(-FLT_MAX);
     glm::vec3 defaultDiffuse = glm::vec3(1.0f);    // Kd from first material, white if absent
 
+    // CPU copy of the triangle soup (model space) — used for viewport ray picking.
+    std::vector<glm::vec3>    cpuPositions;
+    std::vector<unsigned int> cpuIndices;
+
     Mesh() = default;
 
     ~Mesh() {
@@ -33,7 +37,8 @@ public:
         : vao(o.vao), vbo(o.vbo), ebo(o.ebo),
           indexCount(o.indexCount),
           boundsMin(o.boundsMin), boundsMax(o.boundsMax),
-          defaultDiffuse(o.defaultDiffuse)
+          defaultDiffuse(o.defaultDiffuse),
+          cpuPositions(std::move(o.cpuPositions)), cpuIndices(std::move(o.cpuIndices))
     { o.vao = o.vbo = o.ebo = 0; }
 
     Mesh& operator=(Mesh&& o) noexcept {
@@ -44,6 +49,8 @@ public:
             boundsMin      = o.boundsMin;
             boundsMax      = o.boundsMax;
             defaultDiffuse = o.defaultDiffuse;
+            cpuPositions   = std::move(o.cpuPositions);
+            cpuIndices     = std::move(o.cpuIndices);
             o.vao = o.vbo = o.ebo = 0;
         }
         return *this;
@@ -79,6 +86,7 @@ public:
                 glm::vec3 p(x, y, z);
                 result.boundsMin = glm::min(result.boundsMin, p);
                 result.boundsMax = glm::max(result.boundsMax, p);
+                result.cpuPositions.push_back(p);
 
                 if (mesh->HasNormals()) {
                     verts.push_back(mesh->mNormals[i].x);
@@ -135,6 +143,7 @@ public:
         glEnableVertexAttribArray(2);
 
         glBindVertexArray(0);
+        result.cpuIndices = std::move(indices);
         return result;
     }
 

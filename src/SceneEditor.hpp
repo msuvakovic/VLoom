@@ -4,6 +4,7 @@
 #include "EditorWidgets.hpp"
 #include <vector>
 #include <map>
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include "SceneObject.hpp"
@@ -12,77 +13,12 @@
 struct SceneEditor {
     int selectedIdx_     = -1;
     int editingLabelIdx_ = -1;
+    bool revealSelected_ = false;   // set when selection comes from the viewport: opens its group once
 
-    // Undo — single-level snapshot; written before delete and paste; restored by Ctrl+Z in SceneUI.
-    std::vector<SceneObject> undoObjects_;
-    bool                     hasUndo_ = false;
 
-    void draw(SceneObject& platform,
-              std::vector<SceneObject>& objects,
+    void draw(std::vector<SceneObject>& objects,
               TextureCache& texCache,
               const std::filesystem::path& exeDir) {
-        // ── Ground platform — always shown first, cannot be deleted ──────────
-        ImGui::PushID(-1);
-        ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.25f, 0.35f, 0.25f, 1.0f));
-        bool platOpen = ImGui::CollapsingHeader(platform.label.c_str());
-        ImGui::PopStyleColor();
-        if (platOpen) {
-            bool changed = false;
-            ImGui::Indent();
-            if (ImGui::TreeNode("Position")) {
-                changed |= ImGui::DragFloat("X##pos", &platform.pos.x, 0.1f);
-                changed |= ImGui::DragFloat("Y##pos", &platform.pos.y, 0.1f);
-                changed |= ImGui::DragFloat("Z##pos", &platform.pos.z, 0.1f);
-                ImGui::TreePop();
-            }
-            if (ImGui::TreeNode("Rotation")) {
-                changed |= ImGui::DragFloat("X##rot", &platform.rot.x, 1.0f);
-                changed |= ImGui::DragFloat("Y##rot", &platform.rot.y, 1.0f);
-                changed |= ImGui::DragFloat("Z##rot", &platform.rot.z, 1.0f);
-                ImGui::TreePop();
-            }
-            if (ImGui::TreeNode("Scale")) {
-                changed |= ImGui::DragFloat("X##scl", &platform.scale.x, 0.01f, 0.01f, 100.0f);
-                changed |= ImGui::DragFloat("Y##scl", &platform.scale.y, 0.01f, 0.01f, 100.0f);
-                changed |= ImGui::DragFloat("Z##scl", &platform.scale.z, 0.01f, 0.01f, 100.0f);
-                ImGui::TreePop();
-            }
-            if (ImGui::TreeNode("Texture")) {
-                ImGui::Checkbox("Flat Color", &platform.useVertexColor);
-                if (platform.useVertexColor) {
-                    ImGui::SameLine();
-                    ImGui::ColorEdit3("##diffuse", glm::value_ptr(platform.diffuseColor),
-                                      ImGuiColorEditFlags_NoInputs);
-                }
-                ImGui::DragFloat("Tile##tex", &platform.texTile, 0.1f, 0.01f, 64.0f);
-                ImGui::Text("Color: %s", platform.texPath.empty() ? "(none)" : platform.texPath.c_str());
-                ImGui::BeginChild("##ptexswap", ImVec2(0.0f, 80.0f), true);
-                fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, platform.texPath,
-                    [&](const std::string& fname) {
-                        platform.texPath = fname;
-                        platform.tex = &texCache.get((exeDir / fname).string());
-                    });
-                ImGui::EndChild();
-                ImGui::Spacing();
-                ImGui::Text("Normal Map: %s", platform.normalTexPath.empty() ? "(default)" : platform.normalTexPath.c_str());
-                ImGui::BeginChild("##pnormswap", ImVec2(0.0f, 80.0f), true);
-                if (ImGui::Selectable("(default)", platform.normalTexPath.empty()))
-                    { platform.normalTexPath.clear(); platform.normalTex = nullptr; }
-                fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, platform.normalTexPath,
-                    [&](const std::string& fname) {
-                        platform.normalTexPath = fname;
-                        platform.normalTex = &texCache.get((exeDir / fname).string());
-                    });
-                ImGui::EndChild();
-                ImGui::TreePop();
-            }
-            ImGui::Unindent();
-            if (changed) platform.rebuildTransform();
-        }
-        ImGui::PopID();
-
-        ImGui::Separator();
-
         bool wantDelete = false;
 
         // Pre-pass: collect group → [object indices], preserving vector order within each group.
@@ -116,6 +52,9 @@ struct SceneEditor {
             } else {
                 std::string hdr = gname + "  (" + std::to_string(indices.size()) + ")";
                 ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.22f, 0.22f, 0.45f, 1.0f));
+                if (revealSelected_ &&
+                    std::find(indices.begin(), indices.end(), selectedIdx_) != indices.end())
+                    ImGui::SetNextItemOpen(true);
                 bool gOpen = ImGui::CollapsingHeader(hdr.c_str());
                 ImGui::PopStyleColor();
                 if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
@@ -133,6 +72,8 @@ struct SceneEditor {
             ImGui::PopID();
         }
 
+        revealSelected_ = false;
+
         // ── Ungrouped objects ────────────────────────────────────────────────
         for (int i : ungrouped) renderObj_(i, objects, texCache, exeDir, wantDelete);
 
@@ -145,8 +86,6 @@ struct SceneEditor {
             ImGui::Separator();
             if (ImGui::Button("Yes", ImVec2(80, 0))) {
                 if (pendingDeleteIdx_ >= 0 && pendingDeleteIdx_ < (int)objects.size()) {
-                    undoObjects_ = objects;
-                    hasUndo_     = true;
                     objects.erase(objects.begin() + pendingDeleteIdx_);
                     if (selectedIdx_ == pendingDeleteIdx_)         selectedIdx_ = -1;
                     else if (selectedIdx_ > pendingDeleteIdx_)     --selectedIdx_;

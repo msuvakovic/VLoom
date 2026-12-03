@@ -8,6 +8,10 @@
 #include "SceneObject.hpp"
 #include "SceneEditor.hpp"
 #include "Dialogs.hpp"
+#include "Gizmo.hpp"
+#include "DefaultGround.hpp"
+#include "Picking.hpp"
+#include "UndoHistory.hpp"
 
 // ── SceneUI ───────────────────────────────────────────────────────────────────
 // Owns the main menu bar, FPS overlay, and Scene ImGui window.
@@ -23,7 +27,6 @@ public:
               const std::filesystem::path& exeDir,
               MeshCache&   meshCache,
               TextureCache& texCache,
-              SceneObject& platform,
               std::vector<SceneObject>& objects,
               glm::vec3 playerPos,
               glm::vec3& spawnPos)
@@ -40,9 +43,8 @@ public:
             // File ------------------------------------------------------------
             if (ImGui::BeginMenu("File")) {
                 if (ImGui::MenuItem("New Scene")) {
-                    editor_.undoObjects_ = objects;
-                    editor_.hasUndo_     = true;
                     objects.clear();
+                    objects.push_back(makeDefaultGround(meshCache, texCache, exeDir));
                     editor_.selectedIdx_     = -1;
                     editor_.editingLabelIdx_ = -1;
                     spawnPos = glm::vec3(0.0f);
@@ -55,8 +57,10 @@ public:
 
             // Edit ------------------------------------------------------------
             if (ImGui::BeginMenu("Edit")) {
-                if (ImGui::MenuItem("Undo", "Ctrl+Z", false, editor_.hasUndo_))
-                    doUndo(objects);
+                if (ImGui::MenuItem("Undo", "Ctrl+Z", false, history_.canUndo()))
+                    doUndoRedo(objects, /*redo=*/false);
+                if (ImGui::MenuItem("Redo", "Ctrl+Y", false, history_.canRedo()))
+                    doUndoRedo(objects, /*redo=*/true);
                 ImGui::Separator();
                 bool hasSel = editor_.selectedIdx_ >= 0 &&
                               editor_.selectedIdx_ < (int)objects.size();
@@ -83,6 +87,18 @@ public:
                 ImGui::MenuItem("Retro Texture Warp",   nullptr, &useAffineMapping);
                 ImGui::MenuItem("Normal Mapping",        nullptr, &useNormalMap);
                 ImGui::MenuItem("Noclip (Q/E up/down)", nullptr, &noclip);
+                ImGui::Separator();
+                ImGui::MenuItem("Transform Gizmo", nullptr, &gizmo_.enabled);
+                if (ImGui::BeginMenu("Gizmo Mode", gizmo_.enabled)) {
+                    using Op = TransformGizmo::Op;
+                    if (ImGui::MenuItem("Move",   "1", gizmo_.op == Op::Translate)) gizmo_.op = Op::Translate;
+                    if (ImGui::MenuItem("Rotate", "2", gizmo_.op == Op::Rotate))    gizmo_.op = Op::Rotate;
+                    if (ImGui::MenuItem("Scale",  "3", gizmo_.op == Op::Scale))     gizmo_.op = Op::Scale;
+                    ImGui::Separator();
+                    ImGui::MenuItem("Local Space", nullptr, &gizmo_.localSpace);
+                    ImGui::TextDisabled("Hold Ctrl to snap");
+                    ImGui::EndMenu();
+                }
                 ImGui::Separator();
                 if (ImGui::BeginMenu("UI Scale")) {
                     for (int i = 0; i < 3; i++) {
@@ -121,27 +137,69 @@ public:
 
         // Dialog bodies — must be invoked every frame so their modal popups can
         // render. The triggers now live in the main menu bar (File / Edit / Add).
-        save_.draw(platform, objects, spawnPos, exeDir);
-        load_.draw(meshCache, texCache, platform, objects, pendingSpawn, hasPendingSpawn, exeDir);
-        add_.draw(meshCache, texCache, objects, editor_.undoObjects_, editor_.hasUndo_, playerPos, exeDir);
+        save_.draw(objects, spawnPos, exeDir);
+        load_.draw(meshCache, texCache, objects, pendingSpawn, hasPendingSpawn, exeDir);
+        add_.draw(meshCache, texCache, objects, playerPos, exeDir);
         if (spawn_.draw(spawnPos, playerPos)) {
             pendingSpawn    = spawnPos;
             hasPendingSpawn = true;
         }
 
-        editor_.draw(platform, objects, texCache, exeDir);
+        editor_.draw(objects, texCache, exeDir);
 
         // ── Keyboard shortcuts ─────────────────────────────────────────────────
         if (!io.WantTextInput) {
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false))
                 doCopy(objects);
-            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false) && editor_.hasUndo_)
-                doUndo(objects);
+            bool redoKey = (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) ||
+                           (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false));
+            if (redoKey && history_.canRedo())
+                doUndoRedo(objects, /*redo=*/true);
+            else if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false) && history_.canUndo())
+                doUndoRedo(objects, /*redo=*/false);
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && clipboardValid_)
                 doPaste(objects, meshCache, texCache, exeDir);
+            if (!io.KeyCtrl) {
+                using Op = TransformGizmo::Op;
+                if (ImGui::IsKeyPressed(ImGuiKey_1, false)) gizmo_.op = Op::Translate;
+                if (ImGui::IsKeyPressed(ImGuiKey_2, false)) gizmo_.op = Op::Rotate;
+                if (ImGui::IsKeyPressed(ImGuiKey_3, false)) gizmo_.op = Op::Scale;
+            }
         }
 
         ImGui::End();
+    }
+
+    // Viewport editing: light markers, transform gizmo for the selection, and
+    // click-to-select. Call every frame after draw().
+    void drawViewport(bool cursorLocked, const glm::mat4& view, const glm::mat4& proj,
+                      std::vector<SceneObject>& objects)
+    {
+        if (cursorLocked) return;
+        const ImGuiIO& io = ImGui::GetIO();
+
+        Picking::drawLightMarkers(view, proj, objects, editor_.selectedIdx_);
+
+        bool gizmoHot      = false;
+        bool gizmoDragging = false;   // from this frame's draw only; ImGuizmo's flag can go stale
+        int  sel           = editor_.selectedIdx_;
+        if (gizmo_.enabled && sel >= 0 && sel < (int)objects.size()) {
+            gizmoDragging = gizmo_.draw(view, proj, objects[sel]);
+            gizmoHot = gizmo_.active();
+        }
+
+        // Left-click on the 3D view (not on an ImGui window or a gizmo handle) selects
+        // the object under the cursor; clicking empty space clears the selection.
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoHot) {
+            int hit = Picking::pick(io.MousePos, io.DisplaySize, view, proj, objects);
+            if (hit != editor_.selectedIdx_) editor_.editingLabelIdx_ = -1;
+            editor_.selectedIdx_    = hit;
+            editor_.revealSelected_ = hit >= 0;
+        }
+
+        // Record an undo step for whatever changed this frame, once no widget
+        // or gizmo drag is still in progress (see UndoHistory).
+        history_.track(objects, ImGui::IsAnyItemActive() || gizmoDragging);
     }
 
     // Set by LoadDialog when a scene with a spawn point is loaded.
@@ -166,8 +224,6 @@ private:
             for (auto& e : objects) if (e.label == light.label) { clash = true; break; }
             if (clash) light.label = base + " " + std::to_string(suffix++);
         } while (clash);
-        editor_.undoObjects_ = objects;
-        editor_.hasUndo_     = true;
         objects.push_back(std::move(light));
     }
 
@@ -193,11 +249,21 @@ private:
         clipboardValid_ = true;
     }
 
-    void doUndo(std::vector<SceneObject>& objects) {
-        objects                  = std::move(editor_.undoObjects_);
-        editor_.hasUndo_         = false;
+    // Undo/redo, keeping the same object selected (matched by label) when it
+    // still exists in the restored scene.
+    void doUndoRedo(std::vector<SceneObject>& objects, bool redo) {
+        std::string selLabel;
+        int sel = editor_.selectedIdx_;
+        if (sel >= 0 && sel < (int)objects.size()) selLabel = objects[sel].label;
+
+        if (redo) history_.redo(objects);
+        else      history_.undo(objects);
+
         editor_.selectedIdx_     = -1;
         editor_.editingLabelIdx_ = -1;
+        if (!selLabel.empty())
+            for (int i = 0; i < (int)objects.size(); ++i)
+                if (objects[i].label == selLabel) { editor_.selectedIdx_ = i; break; }
     }
 
     void doPaste(std::vector<SceneObject>& objects,
@@ -205,8 +271,6 @@ private:
                  const std::filesystem::path& exeDir)
     {
         if (!clipboardValid_) return;
-        editor_.undoObjects_ = objects;
-        editor_.hasUndo_     = true;
         SceneObject obj;
         obj.type = clipboard_.type;
         std::string base = clipboard_.label;
@@ -257,6 +321,8 @@ private:
     LoadDialog  load_;
     AddDialog   add_;
     SpawnDialog spawn_;
+    TransformGizmo gizmo_;
+    UndoHistory    history_;
     ImGuiStyle  defaultStyle_;
     int         scaleIdx_      = 0;
     bool        showFps_       = true;

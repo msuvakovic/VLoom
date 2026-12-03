@@ -77,6 +77,17 @@ if(NOT imgui_POPULATED)
     FetchContent_Populate(imgui)
 endif()
 
+# ── ImGuizmo ─────────────────────────────────────────────────────────────────
+FetchContent_Declare(imguizmo
+    GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+    GIT_TAG        1.10
+    GIT_SHALLOW    TRUE
+)
+FetchContent_GetProperties(imguizmo)
+if(NOT imguizmo_POPULATED)
+    FetchContent_Populate(imguizmo)
+endif()
+
 # ── stb ───────────────────────────────────────────────────────────────────────
 FetchContent_Declare(stb
     GIT_REPOSITORY https://github.com/nothings/stb.git
@@ -97,11 +108,13 @@ target_sources(cube_renderer PRIVATE
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+    ${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp
 )
 target_include_directories(cube_renderer PRIVATE
     ${stb_SOURCE_DIR}
     ${imgui_SOURCE_DIR}
     ${imgui_SOURCE_DIR}/backends
+    ${imguizmo_SOURCE_DIR}/src
 )
 target_link_libraries(cube_renderer PRIVATE glfw glad glm::glm assimp)
 if(MINGW)

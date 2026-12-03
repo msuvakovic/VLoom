@@ -17,7 +17,7 @@ struct SaveDialog {
 
     void open() { wantOpen_ = true; }
 
-    void draw(SceneObject& platform, std::vector<SceneObject>& objects,
+    void draw(std::vector<SceneObject>& objects,
               glm::vec3 spawnPos, const std::filesystem::path& exeDir) {
         if (wantOpen_) { ImGui::OpenPopup("Save Scene##dlg"); wantOpen_ = false; }
         if (!ImGui::BeginPopupModal("Save Scene##dlg", nullptr,
@@ -29,7 +29,7 @@ struct SaveDialog {
         ImGui::Spacing();
         if (ImGui::Button("Save", ImVec2(100, 0))) {
             if (buf[0] != '\0')
-                SceneSerializer::save((exeDir / (std::string(buf) + ".txt")).string(), platform, objects, spawnPos);
+                SceneSerializer::save((exeDir / (std::string(buf) + ".txt")).string(), objects, spawnPos);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -46,7 +46,7 @@ struct LoadDialog {
     void open() { wantOpen_ = true; }
 
     void draw(MeshCache& meshCache, TextureCache& texCache,
-              SceneObject& platform, std::vector<SceneObject>& objects,
+              std::vector<SceneObject>& objects,
               glm::vec3& spawnOut, bool& spawnLoaded,
               const std::filesystem::path& exeDir)
     {
@@ -76,14 +76,12 @@ struct LoadDialog {
             if (buf[0] != '\0') {
                 std::string fname = std::string(buf) + ".txt";
                 error.clear();
-                bool ok = SceneSerializer::load((exeDir / fname).string(), meshCache, texCache, platform, objects, spawnOut);
+                bool ok = SceneSerializer::load((exeDir / fname).string(), meshCache, texCache, objects, spawnOut);
                 if (ok) spawnLoaded = true;
                 if (!ok) {
                     error = "File not found: " + fname;
                 } else {
                     std::string missing;
-                    if (platform.mesh && platform.mesh->vao == 0)
-                        missing += "\n  " + platform.meshPath;
                     for (auto& obj : objects)
                         if (obj.mesh && obj.mesh->vao == 0)
                             missing += "\n  " + obj.meshPath;
@@ -109,7 +107,6 @@ struct AddDialog {
 
     void draw(MeshCache& meshCache, TextureCache& texCache,
               std::vector<SceneObject>& objects,
-              std::vector<SceneObject>& undoObjects, bool& hasUndo,
               glm::vec3 playerPos, const std::filesystem::path& exeDir)
     {
         if (wantOpen_) { ImGui::OpenPopup("Add Object##dlg"); wantOpen_ = false; }
@@ -167,8 +164,6 @@ struct AddDialog {
             obj.scale   = glm::vec3(1.0f);
             obj.texTile = 1.0f;
             obj.rebuildTransform();
-            undoObjects = objects;
-            hasUndo     = true;
             objects.push_back(std::move(obj));
             fbxBuf[0] = texBuf[0] = labelBuf[0] = '\0';
             ImGui::CloseCurrentPopup();

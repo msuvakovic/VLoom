@@ -39,7 +39,6 @@ public:
     // Gravity, collision, and respawn always run so the player doesn't freeze in midair.
     // noclip = true skips all collision/gravity; up/down ascend/descend.
     void update(const ControlState& ctrl, float dt, float azimuth,
-                const SceneObject& platform,
                 const std::vector<SceneObject>& objects,
                 bool noclip = false)
     {
@@ -58,8 +57,6 @@ public:
             return;
         }
 
-        auto [platMin, platMax] = platform.worldAABB();
-
         glm::vec3 oldPos = position;
         if (ctrl.forward) position += forward * MOVE_SPEED * dt;
         if (ctrl.back)    position -= forward * MOVE_SPEED * dt;
@@ -71,11 +68,7 @@ public:
         glm::vec3 testX(position.x, oldPos.y + 0.1f, oldPos.z);
         glm::vec3 testZ(oldPos.x,   oldPos.y + 0.1f, position.z);
 
-        bool blockedX = aabbOverlap(testX, platMin, platMax);
-        bool blockedZ = aabbOverlap(testZ, platMin, platMax);
-        if (blockedX) position.x = oldPos.x;
-        if (blockedZ) position.z = oldPos.z;
-        lastColliding = blockedX || blockedZ;
+        lastColliding = false;
 
         std::vector<bool> blockedBy(objects.size(), false);
         for (int i = 0; i < (int)objects.size(); ++i) {
@@ -97,14 +90,10 @@ public:
         position.y       += verticalVelocity * dt;
         isGrounded        = false;
 
-        // Find the highest surface the player is standing on (platform + scene objects).
+        // Find the highest surface the player is standing on.
         // Guard: only count a surface if the player was above it before this frame's
         // gravity step — prevents snapping up when walking into the side of an object.
         float landingY = -1e30f;
-
-        if (position.x + RADIUS > platMin.x && position.x - RADIUS < platMax.x &&
-            position.z + RADIUS > platMin.z && position.z - RADIUS < platMax.z)
-            landingY = platMax.y;
 
         for (int i = 0; i < (int)objects.size(); ++i) {
             if (!objects[i].collidable) continue;
