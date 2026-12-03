@@ -2,6 +2,7 @@
 #include <string>
 #include <cstdint>
 #include <cfloat>
+#include <cmath>
 #include <utility>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -34,7 +35,8 @@ struct SceneObject {
     float       lightIntensity = 1.0f;           // PointLight only
     bool        collidable    = true;
     bool        useVertexColor = false;          // skip texture, use diffuseColor instead
-    glm::mat4   transform     = glm::mat4(1.0f);
+    glm::mat4   transform     = glm::mat4(1.0f);   // derived: rebuildTransform()
+    glm::mat3   normalMat     = glm::mat3(1.0f);   // derived: inverse-transpose of transform's 3×3 (for lighting)
 
     SceneObject() = default;
     SceneObject(const SceneObject&)            = default; // shallow-copy safe: all pointers are non-owning
@@ -42,13 +44,27 @@ struct SceneObject {
     SceneObject(SceneObject&&)                 = default;
     SceneObject& operator=(SceneObject&&)      = default;
 
+    // Recomputes `transform` and `normalMat` from pos/rot/scale. This is the only
+    // place either is written, so the cached normal matrix can't go stale.
     void rebuildTransform() {
-        glm::mat4 t = glm::translate(glm::mat4(1.0f), pos);
-        t = glm::rotate(t, glm::radians(rot.y), glm::vec3(0,1,0));
-        t = glm::rotate(t, glm::radians(rot.x), glm::vec3(1,0,0));
-        t = glm::rotate(t, glm::radians(rot.z), glm::vec3(0,0,1));
-        t = glm::scale(t, scale);
-        transform = t;
+        glm::mat4 r(1.0f);
+        r = glm::rotate(r, glm::radians(rot.y), glm::vec3(0,1,0));
+        r = glm::rotate(r, glm::radians(rot.x), glm::vec3(1,0,0));
+        r = glm::rotate(r, glm::radians(rot.z), glm::vec3(0,0,1));
+        transform = glm::translate(glm::mat4(1.0f), pos) * r * glm::scale(glm::mat4(1.0f), scale);
+
+        // Normal matrix without a general inverse: transform = T·R·S, so the
+        // inverse-transpose of its 3×3 part is (R·S)^-T = R·S^-1 (R orthonormal,
+        // S diagonal) — i.e. each rotation column divided by its scale. Tiny scales
+        // are clamped (sign kept) so a 0 scale can't produce inf/NaN normals.
+        auto safeInv = [](float s) {
+            constexpr float eps = 1e-6f;
+            return 1.0f / (std::abs(s) < eps ? (s < 0.0f ? -eps : eps) : s);
+        };
+        glm::mat3 r3(r);
+        normalMat = glm::mat3(r3[0] * safeInv(scale.x),
+                              r3[1] * safeInv(scale.y),
+                              r3[2] * safeInv(scale.z));
     }
 
     // World-space AABB derived from transforming all 8 local corners.

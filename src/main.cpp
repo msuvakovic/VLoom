@@ -308,9 +308,8 @@ int main() {
             instances.clear();
             for (auto* o : grpObjs) {
                 InstanceData d;
-                memcpy(d.model, glm::value_ptr(o->transform), 64);
-                glm::mat3 nm = glm::mat3(glm::transpose(glm::inverse(o->transform)));
-                memcpy(d.normalMat, glm::value_ptr(nm), 36);
+                memcpy(d.model,     glm::value_ptr(o->transform), 64);
+                memcpy(d.normalMat, glm::value_ptr(o->normalMat), 36);   // cached by rebuildTransform()
                 d.tileSize        = o->texTile;
                 d.diffuseColor[0] = o->diffuseColor.r;
                 d.diffuseColor[1] = o->diffuseColor.g;

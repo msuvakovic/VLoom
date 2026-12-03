@@ -119,7 +119,7 @@ toolchain-mingw.cmake
 - `type` (`Type::Mesh` / `Type::PointLight`) + `lightIntensity` (PointLight only; light color reuses `diffuseColor`).
 - Flat color: `diffuseColor` (vec3, default white) + `useVertexColor` (bool, default false). When true, the fragment shader skips the texture sample and uses `diffuseColor` directly. Auto-initialized from `mesh->defaultDiffuse` in AddDialog.
 - Per-object normal map: `normalTexPath` (basename, empty = use scene default) + non-owning `const Texture* normalTex` (nullptr = use scene default).
-- `rebuildTransform()` composes translate → rotateY → rotateX → rotateZ → scale.
+- `rebuildTransform()` composes translate → rotateY → rotateX → rotateZ → scale, **and caches `normalMat`** (`glm::mat3`, the inverse-transpose of the transform's 3×3) computed analytically as `R·S⁻¹` (rotation columns divided by scale; tiny scales clamped with sign kept, so scale 0 can't produce NaN). It's the only writer of `transform`/`normalMat`, so the cache can't go stale — anything that changes pos/rot/scale must call it (gizmo, resolve, serializer, editor all do). Both are derived fields: not saved, not compared by undo.
 - No `draw()` method — rendering is exclusively through the instanced path in `main.cpp`.
 - Copyable (`= default`; shallow copy is safe since all pointers are non-owning). Safe to store in `std::vector<SceneObject>` and snapshot for undo.
 
@@ -239,7 +239,7 @@ toolchain-mingw.cmake
 - Up to 16 point lights (`MAX_LIGHTS` in `default.frag`). Index 0 is always the player headlight at `player.eyePosition()` (white). Remaining slots are filled each frame from `objects` with `type == PointLight`.
 - Uploaded as `u_LightCount`, `u_LightPos[16]`, `u_LightColor[16]` (pre-multiplied `diffuseColor * lightIntensity`) via `RenderDevice::setVec3Array`.
 - Per-light diffuse with attenuation `1 / (1 + 0.14d + 0.07d²)`, summed, plus `0.15 * baseColor` ambient.
-- Fragment normal uses interpolated `vNormal` (computed in vertex shader as `i_NormalMat * aNormal`). The normal matrix is computed CPU-side once per object as `mat3(transpose(inverse(transform)))` and uploaded as a per-instance vertex attrib.
+- Fragment normal uses interpolated `vNormal` (computed in vertex shader as `i_NormalMat * aNormal`). The normal matrix is cached on the object by `rebuildTransform()` (`SceneObject::normalMat`) and uploaded as a per-instance vertex attrib — no per-frame matrix inverse.
 - Normal orientation: `geomN = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0)` — corrects for FBX winding without backface culling.
 
 ### Instanced rendering
@@ -259,7 +259,7 @@ toolchain-mingw.cmake
   - Attrib 12: `float i_UseVertexColor` (offset 116)
 - `instancedVAOs_` (`unordered_set<GLuint>`) tracks which VAOs have been augmented; setup is called lazily on first draw.
 - `instanceVBO_` is a single shared `GL_DYNAMIC_DRAW` buffer owned by `RenderDevice`, re-uploaded each group.
-- Normal matrix computed CPU-side: `glm::mat3(glm::transpose(glm::inverse(o->transform)))`, packed with `memcpy`.
+- Per instance: `memcpy` of `o->transform` (64 B) and the cached `o->normalMat` (36 B) — no per-frame inverse.
 
 ### Flat color / MTL diffuse
 - Fully implemented. Per-object `useVertexColor` (bool on `SceneObject`, `float` in `InstanceData`) skips the texture sample in the fragment shader and uses `diffuseColor` instead.
