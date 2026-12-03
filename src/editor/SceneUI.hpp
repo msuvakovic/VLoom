@@ -56,6 +56,8 @@ public:
                 ImGui::Separator();
                 if (ImGui::MenuItem("Save Scene")) save_.open();
                 if (ImGui::MenuItem("Load Scene")) load_.open();
+                ImGui::Separator();
+                if (ImGui::MenuItem("Reload Archetypes")) reloadArchetypes(archCache, objects);
                 ImGui::EndMenu();
             }
 
@@ -143,13 +145,13 @@ public:
         // render. The triggers now live in the main menu bar (File / Edit / Add).
         save_.draw(objects, spawnPos, ids_, exeDir);
         load_.draw(meshCache, texCache, archCache, objects, pendingSpawn, hasPendingSpawn, ids_, exeDir);
-        add_.draw(meshCache, texCache, objects, playerPos, exeDir);
+        add_.draw(meshCache, texCache, archCache, objects, playerPos, exeDir);
         if (spawn_.draw(spawnPos, playerPos)) {
             pendingSpawn    = spawnPos;
             hasPendingSpawn = true;
         }
 
-        editor_.draw(objects, texCache, exeDir);
+        editor_.draw(objects, texCache, archCache, exeDir);
 
         // ── Keyboard shortcuts ─────────────────────────────────────────────────
         if (!io.WantTextInput) {
@@ -253,6 +255,25 @@ private:
         if (sel < 0 || sel >= (int)objects.size()) return;
         clipboard_      = objects[sel];
         clipboardValid_ = true;
+    }
+
+    // Re-read every loaded .arch file (e.g. after editing one by hand) and update
+    // all instances. Instance overrides are kept.
+    void reloadArchetypes(ArchetypeCache& archCache, std::vector<SceneObject>& objects) {
+        size_t errBefore = archCache.errors().size();
+        archCache.reloadAll();
+        for (auto& o : objects) resolve(o);
+        size_t newErrs = archCache.errors().size() - errBefore;
+        if (newErrs == 0) {
+            editor_.archMessage_ = "Archetypes reloaded";
+            editor_.archMessageIsError_ = false;
+        } else {
+            std::string msg = "Archetype reload: " + std::to_string(newErrs) + " problem(s)";
+            for (size_t k = errBefore; k < archCache.errors().size() && k < errBefore + 5; ++k)
+                msg += "\n  " + archCache.errors()[k];
+            editor_.archMessage_ = msg;
+            editor_.archMessageIsError_ = true;
+        }
     }
 
     // Undo/redo, keeping the same object selected (matched by stable ID) when it

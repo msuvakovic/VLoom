@@ -132,10 +132,16 @@ configure_file(${CMAKE_SOURCE_DIR}/assets/Pieces/ramp1.fbx    ${CMAKE_BINARY_DIR
 configure_file(${CMAKE_SOURCE_DIR}/assets/Pieces/railing.fbx  ${CMAKE_BINARY_DIR}/railing.fbx  COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/assets/Pieces/coin.fbx     ${CMAKE_BINARY_DIR}/coin.fbx     COPYONLY)
 # Archetype definitions (*.arch) live next to the exe, like other assets.
+# Copied only if missing: the editor edits/creates .arch files in the build dir
+# (Apply to Archetype, Create Archetype), and a normal configure_file would
+# silently overwrite those edits on the next cmake run. To publish editor changes,
+# copy them from the build dir back into assets/Archetypes/.
 file(GLOB ARCHETYPE_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets/Archetypes/*.arch)
 foreach(arch ${ARCHETYPE_FILES})
     get_filename_component(arch_name ${arch} NAME)
-    configure_file(${arch} ${CMAKE_BINARY_DIR}/${arch_name} COPYONLY)
+    if(NOT EXISTS ${CMAKE_BINARY_DIR}/${arch_name})
+        configure_file(${arch} ${CMAKE_BINARY_DIR}/${arch_name} COPYONLY)
+    endif()
 endforeach()
 configure_file(${CMAKE_SOURCE_DIR}/assets/Scenes/archetype_demo.txt ${CMAKE_BINARY_DIR}/archetype_demo.txt COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/shaders/default.vert      ${CMAKE_BINARY_DIR}/shaders/default.vert COPYONLY)

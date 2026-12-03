@@ -108,39 +108,73 @@ struct LoadDialog {
 struct AddDialog {
     char fbxBuf[128]  = "";
     char texBuf[128]  = "";
+    char archBuf[64]  = "";
     char labelBuf[64] = "";
     bool wantOpen_    = false;
+    bool archTab_     = false;   // which tab was active last frame
 
     void open() { wantOpen_ = true; }
 
-    void draw(MeshCache& meshCache, TextureCache& texCache,
+    void draw(MeshCache& meshCache, TextureCache& texCache, ArchetypeCache& archCache,
               std::vector<SceneObject>& objects,
               glm::vec3 playerPos, const std::filesystem::path& exeDir)
     {
         if (wantOpen_) { ImGui::OpenPopup("Add Object##dlg"); wantOpen_ = false; }
         if (!ImGui::BeginPopupModal("Add Object##dlg", nullptr,
                                     ImGuiWindowFlags_AlwaysAutoResize)) return;
-        ImGui::Text("Select Mesh:");
-        ImGui::BeginChild("##fbxlist", ImVec2(260, 150), true);
-        fileListItems(exeDir, {".fbx", ".obj"}, fbxBuf,
-            [&](const std::string& fname) {
-                strncpy(fbxBuf, fname.c_str(), sizeof(fbxBuf) - 1);
-                fbxBuf[sizeof(fbxBuf) - 1] = '\0';
-                std::string stem = std::filesystem::path(fname).stem().string();
-                strncpy(labelBuf, stem.c_str(), sizeof(labelBuf) - 1);
-                labelBuf[sizeof(labelBuf) - 1] = '\0';
-            });
-        ImGui::EndChild();
 
-        ImGui::Spacing();
-        ImGui::Text("Select Texture:");
-        ImGui::BeginChild("##texlist", ImVec2(260, 100), true);
-        fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, texBuf,
-            [&](const std::string& fname) {
-                strncpy(texBuf, fname.c_str(), sizeof(texBuf) - 1);
-                texBuf[sizeof(texBuf) - 1] = '\0';
-            });
-        ImGui::EndChild();
+        auto setLabel = [&](const std::string& l) {
+            strncpy(labelBuf, l.c_str(), sizeof(labelBuf) - 1);
+            labelBuf[sizeof(labelBuf) - 1] = '\0';
+        };
+
+        if (ImGui::BeginTabBar("##addtabs")) {
+            if (ImGui::BeginTabItem("Mesh")) {
+                archTab_ = false;
+                ImGui::Text("Select Mesh:");
+                ImGui::BeginChild("##fbxlist", ImVec2(260, 150), true);
+                fileListItems(exeDir, {".fbx", ".obj"}, fbxBuf,
+                    [&](const std::string& fname) {
+                        strncpy(fbxBuf, fname.c_str(), sizeof(fbxBuf) - 1);
+                        fbxBuf[sizeof(fbxBuf) - 1] = '\0';
+                        setLabel(std::filesystem::path(fname).stem().string());
+                    });
+                ImGui::EndChild();
+
+                ImGui::Spacing();
+                ImGui::Text("Select Texture:");
+                ImGui::BeginChild("##texlist", ImVec2(260, 100), true);
+                fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, texBuf,
+                    [&](const std::string& fname) {
+                        strncpy(texBuf, fname.c_str(), sizeof(texBuf) - 1);
+                        texBuf[sizeof(texBuf) - 1] = '\0';
+                    });
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Archetype")) {
+                archTab_ = true;
+                ImGui::Text("Select Archetype:");
+                ImGui::BeginChild("##archlist", ImVec2(260, 266), true);
+                auto names = archCache.available();
+                if (names.empty()) ImGui::TextDisabled("(no .arch files next to the exe)");
+                for (auto& n : names) {
+                    if (ImGui::Selectable(n.c_str(), n == archBuf)) {
+                        strncpy(archBuf, n.c_str(), sizeof(archBuf) - 1);
+                        archBuf[sizeof(archBuf) - 1] = '\0';
+                        setLabel(n);
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        const Archetype& a = archCache.get(n);
+                        ImGui::SetTooltip("%s%s", a.parentName.empty() ? "(root)" : ("parent: " + a.parentName).c_str(),
+                                          a.values.meshPath.empty() ? "" : ("\nmesh: " + a.values.meshPath).c_str());
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
 
         ImGui::Spacing();
         ImGui::Text("Label:");
@@ -148,38 +182,44 @@ struct AddDialog {
         ImGui::InputText("##addlabel", labelBuf, sizeof(labelBuf));
 
         ImGui::Spacing();
-        bool noSel = (fbxBuf[0] == '\0');
+        bool noSel = archTab_ ? (archBuf[0] == '\0') : (fbxBuf[0] == '\0');
         if (noSel) ImGui::BeginDisabled();
         if (ImGui::Button("Add", ImVec2(100, 0))) {
             SceneObject obj;
-            obj.meshPath = fbxBuf;
-            obj.texPath  = texBuf[0] ? texBuf : "bricks_color.jpg";
-            {
-                std::string base = labelBuf[0] ? labelBuf : obj.meshPath;
-                obj.label = base;
-                int suffix = 2; bool clash;
-                do {
-                    clash = false;
-                    for (auto& e : objects) if (e.label == obj.label) { clash = true; break; }
-                    if (clash) obj.label = base + " " + std::to_string(suffix++);
-                } while (clash);
+            if (archTab_) {
+                // Archetype instance: everything inherited, nothing overridden.
+                obj.archetypeName = archBuf;
+                obj.archetype     = &archCache.get(obj.archetypeName);
+                obj.pos           = playerPos;
+                resolve(obj);
+            } else {
+                obj.meshPath     = fbxBuf;
+                obj.texPath      = texBuf[0] ? texBuf : "bricks_color.jpg";
+                obj.mesh         = &meshCache.get((exeDir / obj.meshPath).string());
+                obj.tex          = &texCache.get((exeDir / obj.texPath).string());
+                obj.diffuseColor = obj.mesh->defaultDiffuse;
+                obj.pos          = playerPos;
+                obj.rot     = glm::vec3(90.0f, 0.0f, 0.0f);
+                obj.scale   = glm::vec3(1.0f);
+                obj.texTile = 1.0f;
+                obj.rebuildTransform();
             }
-            obj.mesh         = &meshCache.get((exeDir / obj.meshPath).string());
-            obj.tex          = &texCache.get((exeDir / obj.texPath).string());
-            obj.diffuseColor = obj.mesh->defaultDiffuse;
-            obj.pos          = playerPos;
-            obj.rot     = glm::vec3(90.0f, 0.0f, 0.0f);
-            obj.scale   = glm::vec3(1.0f);
-            obj.texTile = 1.0f;
-            obj.rebuildTransform();
+            std::string base = labelBuf[0] ? labelBuf : (archTab_ ? std::string(archBuf) : obj.meshPath);
+            obj.label = base;
+            int suffix = 2; bool clash;
+            do {
+                clash = false;
+                for (auto& e : objects) if (e.label == obj.label) { clash = true; break; }
+                if (clash) obj.label = base + " " + std::to_string(suffix++);
+            } while (clash);
             objects.push_back(std::move(obj));
-            fbxBuf[0] = texBuf[0] = labelBuf[0] = '\0';
+            fbxBuf[0] = texBuf[0] = archBuf[0] = labelBuf[0] = '\0';
             ImGui::CloseCurrentPopup();
         }
         if (noSel) ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(100, 0))) {
-            fbxBuf[0] = texBuf[0] = labelBuf[0] = '\0';
+            fbxBuf[0] = texBuf[0] = archBuf[0] = labelBuf[0] = '\0';
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

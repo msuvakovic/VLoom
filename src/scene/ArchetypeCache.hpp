@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -61,6 +62,87 @@ public:
         parseInto_(a);
         linkParent_(a);
         return a;
+    }
+
+    // Re-read every loaded archetype from disk (parse all first, then relink, so
+    // parent links see fresh data). Pointers stay valid. Caller should then
+    // resolve() every archetype instance.
+    void reloadAll() {
+        for (auto& [name, a] : cache_) {
+            a = Archetype{};
+            a.name = name;
+            parseInto_(a);
+        }
+        for (auto& [name, a] : cache_) linkParent_(a);
+    }
+
+    // Archetype names are file stems: letters, digits, '_' and '-' only.
+    static bool validName(const std::string& n) {
+        if (n.empty() || n.size() > 64) return false;
+        for (char c : n)
+            if (!(std::isalnum((unsigned char)c) || c == '_' || c == '-')) return false;
+        return true;
+    }
+
+    bool fileExists(const std::string& name) const {
+        std::error_code ec;
+        return std::filesystem::exists(dir_ / (name + ".arch"), ec);
+    }
+
+    // Write the `mask` fields of `vals` into an existing <name>.arch: replaces
+    // matching key= lines in place (keeping other lines, comments, and vars) and
+    // appends keys the file doesn't have yet. Then reloads it.
+    bool writeFields(const std::string& name, const SceneObject& vals, uint32_t mask, std::string& err) {
+        std::filesystem::path p = dir_ / (name + ".arch");
+        std::vector<std::string> lines;
+        {
+            std::ifstream in(p);
+            if (!in) { err = "can't read " + name + ".arch"; return false; }
+            for (std::string l; std::getline(in, l); ) lines.push_back(l);
+        }
+        std::map<std::string, std::string> pending;
+        for (auto& fi : kArchFields)
+            if (mask & fi.bit) pending[fi.key] = formatArchField(vals, fi.bit);
+
+        for (auto& l : lines) {
+            std::string body = l, comment;
+            if (auto h = body.find(" #"); h != std::string::npos) { comment = body.substr(h); body.erase(h); }
+            std::string t = trim_(body);
+            if (t.empty() || t[0] == '#') continue;
+            auto eq = t.find('=');
+            if (eq == std::string::npos) continue;
+            auto it = pending.find(trim_(t.substr(0, eq)));
+            if (it == pending.end()) continue;
+            l = it->first + "=" + it->second + comment;
+            pending.erase(it);
+        }
+        for (auto& fi : kArchFields)   // append the rest in canonical order
+            if (auto it = pending.find(fi.key); it != pending.end())
+                lines.push_back(it->first + "=" + it->second);
+
+        std::ofstream out(p);
+        if (!out) { err = "can't write " + name + ".arch"; return false; }
+        for (auto& l : lines) out << l << '\n';
+        out.close();
+        reload(name);
+        return true;
+    }
+
+    // Create a new <name>.arch (refuses to overwrite) with an optional parent and
+    // the `mask` fields of `vals`. Returns the loaded archetype via get().
+    bool create(const std::string& name, const std::string& parent,
+                const SceneObject& vals, uint32_t mask, std::string& err) {
+        if (!validName(name)) { err = "name must be letters, digits, _ or -"; return false; }
+        if (fileExists(name)) { err = name + ".arch already exists"; return false; }
+        std::ofstream out(dir_ / (name + ".arch"));
+        if (!out) { err = "can't write " + name + ".arch"; return false; }
+        out << "# Created in the VLoom editor.\n";
+        if (!parent.empty()) out << "parent=" << parent << '\n';
+        for (auto& fi : kArchFields)
+            if (mask & fi.bit) out << fi.key << '=' << formatArchField(vals, fi.bit) << '\n';
+        out.close();
+        reload(name);   // replaces a cached "missing" entry if the name was requested before
+        return true;
     }
 
     // Names of all *.arch files in the directory (for editor pickers).

@@ -6,21 +6,35 @@
 #include <map>
 #include <algorithm>
 #include <cstring>
+#include <cctype>
 #include <filesystem>
 #include "scene/SceneObject.hpp"
 #include "scene/Archetype.hpp"
+#include "scene/ArchetypeCache.hpp"
+#include "scene/ObjectIds.hpp"
 #include "render/TextureCache.hpp"
 
 struct SceneEditor {
     int selectedIdx_     = -1;
     int editingLabelIdx_ = -1;
     bool revealSelected_ = false;   // set when selection comes from the viewport: opens its group once
+    std::string archMessage_;       // result/error of the last archetype action (shown at the top)
+    bool        archMessageIsError_ = false;
 
 
     void draw(std::vector<SceneObject>& objects,
               TextureCache& texCache,
+              ArchetypeCache& archCache,
               const std::filesystem::path& exeDir) {
         bool wantDelete = false;
+
+        if (!archMessage_.empty()) {
+            ImGui::TextColored(archMessageIsError_ ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f)
+                                                   : ImVec4(0.5f, 0.9f, 0.5f, 1.0f),
+                               "%s", archMessage_.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("x##archmsg")) archMessage_.clear();
+        }
 
         // Pre-pass: collect group → [object indices], preserving vector order within each group.
         std::map<std::string, std::vector<int>> groups;
@@ -105,9 +119,160 @@ struct SceneEditor {
             }
             ImGui::EndPopup();
         }
+
+        archetypePopups_(objects, archCache);
     }
 
 private:
+    // ── Archetype editing ────────────────────────────────────────────────────
+    enum class ArchAction { None, Apply, Create, Variant };
+    ArchAction archAction_   = ArchAction::None;
+    uint32_t   archTargetId_ = 0;       // stable ID, not an index (survives undo/delete while open)
+    bool       wantArchPopup_ = false;
+    char       archNameBuf_[64] = "";
+    std::string archPopupError_;
+
+    static constexpr ImVec4 kOverrideColor{0.45f, 0.75f, 1.0f, 1.0f};
+
+    // "Rotation *###rot" when any of `bits` is overridden; the ### part keeps the ID stable.
+    static std::string nodeLabel_(const SceneObject& obj, uint32_t bits, const char* name, const char* id) {
+        bool ovr = obj.archetype && (obj.overrideMask & bits);
+        return std::string(name) + (ovr ? " *" : "") + "###" + id;
+    }
+
+    // Small "revert" button after a widget whose field overrides the archetype.
+    // Reverting copies the inherited value back; syncOverrides then clears the bit.
+    static bool revertButton_(SceneObject& obj, uint32_t bits, const char* id) {
+        if (!obj.archetype || !(obj.overrideMask & bits)) return false;
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, kOverrideColor);
+        bool clicked = ImGui::SmallButton(id);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Overrides %s.arch - click to use the inherited value", obj.archetypeName.c_str());
+        if (clicked) {
+            copyArchFields(obj, archetypeDefaults(*obj.archetype), bits);
+            obj.rebuildTransform();
+        }
+        return clicked;
+    }
+
+    // Buttons at the bottom of an expanded object.
+    void archetypeActions_(int i, std::vector<SceneObject>& objects) {
+        SceneObject& obj = objects[i];
+        ImGui::Separator();
+        auto request = [&](ArchAction a) {
+            archAction_ = a; archTargetId_ = obj.id; wantArchPopup_ = true;
+            archPopupError_.clear();
+            std::string suggestion = (a == ArchAction::Variant) ? obj.archetypeName + "_variant" : obj.label;
+            for (char& c : suggestion) if (!(std::isalnum((unsigned char)c) || c == '_' || c == '-')) c = '_';
+            strncpy(archNameBuf_, suggestion.c_str(), sizeof(archNameBuf_) - 1);
+            archNameBuf_[sizeof(archNameBuf_) - 1] = '\0';
+        };
+        if (!obj.archetype) {
+            if (ImGui::SmallButton("Create Archetype...")) request(ArchAction::Create);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Save this object's settings as a new .arch and make it an instance");
+            return;
+        }
+        int n = 0;
+        for (auto& fi : kArchFields) if (obj.overrideMask & fi.bit) ++n;
+        if (n > 0) {
+            ImGui::TextColored(kOverrideColor, "%d override%s", n, n == 1 ? "" : "s");
+            ImGui::SameLine();
+        }
+        bool canApply = n > 0 && obj.archetype->found;
+        if (!canApply) ImGui::BeginDisabled();
+        if (ImGui::SmallButton("Apply to Archetype")) request(ArchAction::Apply);
+        if (!canApply) ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Save as Variant...")) request(ArchAction::Variant);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("New archetype with parent=%s holding this object's overrides", obj.archetypeName.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Detach")) {
+            obj.archetypeName.clear();   // keeps all current values; becomes a plain object
+            obj.archetype    = nullptr;
+            obj.overrideMask = 0;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unlink from %s.arch (keeps current values)", obj.archetypeName.c_str());
+    }
+
+    void setMessage_(std::string msg, bool isError) { archMessage_ = std::move(msg); archMessageIsError_ = isError; }
+
+    void archetypePopups_(std::vector<SceneObject>& objects, ArchetypeCache& archCache) {
+        if (wantArchPopup_) {
+            ImGui::OpenPopup(archAction_ == ArchAction::Apply ? "Apply to Archetype?##arch" : "Archetype Name##arch");
+            wantArchPopup_ = false;
+        }
+
+        // Apply: write this instance's overrides into its .arch file.
+        if (ImGui::BeginPopupModal("Apply to Archetype?##arch", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            int idx = indexOfId(objects, archTargetId_);
+            if (idx < 0 || !objects[idx].archetype) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }
+            SceneObject& obj = objects[idx];
+            ImGui::Text("Write these fields from \"%s\" into %s.arch?", obj.label.c_str(), obj.archetypeName.c_str());
+            for (auto& fi : kArchFields)
+                if (obj.overrideMask & fi.bit)
+                    ImGui::BulletText("%s = %s", fi.key, formatArchField(obj, fi.bit).c_str());
+            ImGui::TextDisabled("Every instance that doesn't override these fields will change.");
+            ImGui::TextDisabled("Editing the .arch file can't be undone with Ctrl+Z.");
+            ImGui::Separator();
+            if (ImGui::Button("Apply", ImVec2(90, 0))) {
+                std::string err;
+                std::string name = obj.archetypeName;
+                if (archCache.writeFields(name, obj, obj.overrideMask, err)) {
+                    resolveInstancesOf(objects, archCache.get(name));
+                    setMessage_("Updated " + name + ".arch", false);
+                } else {
+                    setMessage_("Apply failed: " + err, true);
+                }
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(90, 0))) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+
+        // Create / Variant: ask for a name, write a new .arch, convert the object.
+        if (ImGui::BeginPopupModal("Archetype Name##arch", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            int idx = indexOfId(objects, archTargetId_);
+            if (idx < 0) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }
+            SceneObject& obj = objects[idx];
+            bool variant = archAction_ == ArchAction::Variant;
+            if (variant) ImGui::Text("New archetype inheriting from %s.arch:", obj.archetypeName.c_str());
+            else         ImGui::Text("New archetype from \"%s\":", obj.label.c_str());
+            ImGui::SetNextItemWidth(220.0f);
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            bool enter = ImGui::InputText("##archname", archNameBuf_, sizeof(archNameBuf_),
+                                          ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::TextDisabled("Saves %s.arch next to the executable", archNameBuf_);
+            if (!archPopupError_.empty())
+                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", archPopupError_.c_str());
+            ImGui::Separator();
+            if (ImGui::Button("Create", ImVec2(90, 0)) || enter) {
+                std::string name = archNameBuf_;
+                std::string err;
+                bool ok = variant
+                    ? archCache.create(name, obj.archetypeName, obj, obj.overrideMask, err)
+                    : archCache.create(name, "", obj, archetypeFieldsFor(obj), err);
+                if (ok) {
+                    obj.archetypeName = name;
+                    obj.archetype     = &archCache.get(name);
+                    obj.overrideMask  = 0;
+                    resolve(obj);
+                    setMessage_("Created " + name + ".arch", false);
+                    ImGui::CloseCurrentPopup();
+                } else {
+                    archPopupError_ = err;   // keep the popup open so the name can be fixed
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(90, 0))) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+
     int  pendingDeleteIdx_  = -1;
     char labelEditBuf_[128] = "";
     bool focusLabelEdit_    = false;
@@ -182,7 +347,9 @@ private:
                     ImGui::DragFloat("Y##pos", &obj.pos.y, 0.1f);
                     ImGui::DragFloat("Z##pos", &obj.pos.z, 0.1f);
                     ImGui::ColorEdit3("Color", glm::value_ptr(obj.diffuseColor));
+                    revertButton_(obj, ArchField::Diffuse, "revert##lcol");
                     ImGui::DragFloat("Intensity", &obj.lightIntensity, 0.05f, 0.0f, 20.0f);
+                    revertButton_(obj, ArchField::Intensity, "revert##lint");
                 } else {
                     // ── Mesh properties ──────────────────────────────────────
                     bool changed = false;
@@ -192,27 +359,39 @@ private:
                         changed |= ImGui::DragFloat("Z##pos", &obj.pos.z, 0.1f);
                         ImGui::TreePop();
                     }
-                    if (ImGui::TreeNode("Rotation")) {
+                    namespace AF = ArchField;
+                    // Labels use ### so the tree node ID stays stable when the
+                    // override marker appears/disappears.
+                    bool rotOpen = ImGui::TreeNode(nodeLabel_(obj, AF::Rot, "Rotation", "rot").c_str());
+                    if (revertButton_(obj, AF::Rot, "revert##rot")) changed = true;
+                    if (rotOpen) {
                         changed |= ImGui::DragFloat("X##rot", &obj.rot.x, 1.0f);
                         changed |= ImGui::DragFloat("Y##rot", &obj.rot.y, 1.0f);
                         changed |= ImGui::DragFloat("Z##rot", &obj.rot.z, 1.0f);
                         ImGui::TreePop();
                     }
-                    if (ImGui::TreeNode("Scale")) {
+                    bool sclOpen = ImGui::TreeNode(nodeLabel_(obj, AF::Scale, "Scale", "scl").c_str());
+                    if (revertButton_(obj, AF::Scale, "revert##scl")) changed = true;
+                    if (sclOpen) {
                         changed |= ImGui::DragFloat("X##scl", &obj.scale.x, 0.01f, 0.01f, 100.0f);
                         changed |= ImGui::DragFloat("Y##scl", &obj.scale.y, 0.01f, 0.01f, 100.0f);
                         changed |= ImGui::DragFloat("Z##scl", &obj.scale.z, 0.01f, 0.01f, 100.0f);
                         ImGui::TreePop();
                     }
-                    if (ImGui::TreeNode("Texture")) {
+                    const uint32_t texBits = AF::FlatColor | AF::Diffuse | AF::Tile | AF::Tex | AF::NormalTex;
+                    if (ImGui::TreeNode(nodeLabel_(obj, texBits, "Texture", "tex").c_str())) {
                         ImGui::Checkbox("Flat Color", &obj.useVertexColor);
+                        revertButton_(obj, AF::FlatColor, "revert##flat");
                         if (obj.useVertexColor) {
                             ImGui::SameLine();
                             ImGui::ColorEdit3("##diffuse", glm::value_ptr(obj.diffuseColor),
                                               ImGuiColorEditFlags_NoInputs);
+                            revertButton_(obj, AF::Diffuse, "revert##diff");
                         }
                         ImGui::DragFloat("Tile##tex", &obj.texTile, 0.1f, 0.01f, 64.0f);
+                        revertButton_(obj, AF::Tile, "revert##tile");
                         ImGui::Text("Color: %s", obj.texPath.empty() ? "(none)" : obj.texPath.c_str());
+                        revertButton_(obj, AF::Tex, "revert##ctex");
                         ImGui::BeginChild("##texswap", ImVec2(0.0f, 80.0f), true);
                         fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, obj.texPath,
                             [&](const std::string& fname) {
@@ -222,6 +401,7 @@ private:
                         ImGui::EndChild();
                         ImGui::Spacing();
                         ImGui::Text("Normal Map: %s", obj.normalTexPath.empty() ? "(default)" : obj.normalTexPath.c_str());
+                        revertButton_(obj, AF::NormalTex, "revert##ntex");
                         ImGui::BeginChild("##normswap", ImVec2(0.0f, 80.0f), true);
                         if (ImGui::Selectable("(default)", obj.normalTexPath.empty()))
                             { obj.normalTexPath.clear(); obj.normalTex = nullptr; }
@@ -234,6 +414,7 @@ private:
                         ImGui::TreePop();
                     }
                     ImGui::Checkbox("Collidable", &obj.collidable);
+                    revertButton_(obj, AF::Collidable, "revert##coll");
 
                     // Group assignment — Enter to commit, Esc to cancel, click-away commits.
                     ImGui::Text("Group:");
@@ -263,6 +444,7 @@ private:
                     if (changed) obj.rebuildTransform();
                 }
 
+                archetypeActions_(i, objects);
                 ImGui::Unindent();
             }
         }

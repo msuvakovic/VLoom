@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 #include "scene/SceneObject.hpp"
@@ -36,6 +37,17 @@ enum : uint32_t {
     Overridable = All & ~Type,
 };
 } // namespace ArchField
+
+// Key used for each field in .arch and scene files, in canonical write order.
+struct ArchFieldInfo { uint32_t bit; const char* key; };
+inline constexpr ArchFieldInfo kArchFields[] = {
+    { ArchField::Type,       "type"       }, { ArchField::Mesh,      "mesh"      },
+    { ArchField::Tex,        "tex"        }, { ArchField::NormalTex, "normalTex" },
+    { ArchField::Rot,        "rot"        }, { ArchField::Scale,     "scale"     },
+    { ArchField::Tile,       "tile"       }, { ArchField::Collidable,"collidable"},
+    { ArchField::FlatColor,  "flatColor"  }, { ArchField::Diffuse,   "diffuse"   },
+    { ArchField::Intensity,  "intensity"  },
+};
 
 struct Archetype {
     std::string name;                   // file stem: "coin" for coin.arch
@@ -147,4 +159,37 @@ inline void syncOverrides(std::vector<SceneObject>& objects) {
         if (it == defaults.end()) it = defaults.emplace(o.archetype, archetypeDefaults(*o.archetype)).first;
         o.overrideMask = diffArchFields(o, it->second) & ArchField::Overridable;
     }
+}
+
+// Text value of one field as written in .arch / scene files (same formatting as
+// SceneSerializer: vec3 = "x y z", bools = 0/1, floats via ostream).
+inline std::string formatArchField(const SceneObject& o, uint32_t bit) {
+    namespace AF = ArchField;
+    std::ostringstream ss;
+    auto v3 = [&](const glm::vec3& v) { ss << v.x << ' ' << v.y << ' ' << v.z; };
+    switch (bit) {
+        case AF::Type:       ss << (o.type == SceneObject::Type::PointLight ? "light" : "mesh"); break;
+        case AF::Mesh:       ss << o.meshPath;       break;
+        case AF::Tex:        ss << o.texPath;        break;
+        case AF::NormalTex:  ss << o.normalTexPath;  break;
+        case AF::Rot:        v3(o.rot);              break;
+        case AF::Scale:      v3(o.scale);            break;
+        case AF::Tile:       ss << o.texTile;        break;
+        case AF::Collidable: ss << (o.collidable ? 1 : 0);     break;
+        case AF::FlatColor:  ss << (o.useVertexColor ? 1 : 0); break;
+        case AF::Diffuse:    v3(o.diffuseColor);     break;
+        case AF::Intensity:  ss << o.lightIntensity; break;
+        default: break;
+    }
+    return ss.str();
+}
+
+// Fields worth writing when turning a plain object into a new archetype: anything
+// that differs from engine defaults, plus the mesh for mesh objects.
+inline uint32_t archetypeFieldsFor(const SceneObject& o) {
+    uint32_t m = diffArchFields(o, SceneObject{});
+    if (o.type == SceneObject::Type::Mesh && !o.meshPath.empty()) m |= ArchField::Mesh;
+    if (o.type == SceneObject::Type::PointLight)
+        m &= ArchField::Type | ArchField::Diffuse | ArchField::Intensity;
+    return m;
 }
