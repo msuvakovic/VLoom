@@ -5,11 +5,11 @@
 #include <filesystem>
 #include <string>
 #include <vector>
-#include "EditorWidgets.hpp"
-#include "SceneObject.hpp"
-#include "SceneSerializer.hpp"
-#include "MeshCache.hpp"
-#include "TextureCache.hpp"
+#include "editor/EditorWidgets.hpp"
+#include "scene/SceneObject.hpp"
+#include "scene/SceneSerializer.hpp"
+#include "render/MeshCache.hpp"
+#include "render/TextureCache.hpp"
 
 struct SaveDialog {
     char buf[128]  = "scene";

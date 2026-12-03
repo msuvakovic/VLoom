@@ -4,8 +4,8 @@
 #include <utility>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
-#include "Mesh.hpp"
-#include "Texture.hpp"
+#include "render/Mesh.hpp"
+#include "render/Texture.hpp"
 
 struct SceneObject {
     enum class Type { Mesh, PointLight };

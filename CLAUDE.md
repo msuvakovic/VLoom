@@ -14,28 +14,32 @@ Assets and shaders are copied to the build dir by CMake (`configure_file ... COP
 
 ## File structure
 ```
-src/
-  main.cpp          # Window/GL init, GLFW callbacks, ImGui, main loop; exeDir()/exePath() helpers
-  Shader.hpp        # Shader class: fromFiles(), move-only RAII
-  Mesh.hpp          # Mesh class: static load() via Assimp, draw(), AABB bounds, defaultDiffuse, move-only
-  Player.hpp        # Player: WASD+jump+gravity+collision, noclip, eyePosition(), update()
-  Texture.hpp       # Texture class: static load() via stb_image, isValid(), move-only RAII
-  Camera.hpp        # Camera: azimuth/elevation, mouse look onCursorPos(), lookDir(), setLocked()
-  RenderDevice.hpp  # RenderDevice: GL state manager; bindShader/bindTexture (cached), drawInstanced, owns instanceVBO_
-  MeshCache.hpp     # MeshCache: loads each mesh once (.fbx/.obj), returns stable const Mesh& (std::map)
-  TextureCache.hpp  # TextureCache: loads each texture path once, returns stable const Texture& (std::map)
-  InstanceData.hpp  # InstanceData: 120-byte per-instance GPU struct (model mat4 + normalMat mat3 + tileSize + diffuseColor + useVertexColor)
-  SceneObject.hpp   # SceneObject: meshPath/texPath/normalTexPath + non-owning Mesh*/Texture* + TRS + diffuseColor/useVertexColor + groupName; rebuildTransform(), worldAABB()
-  SceneEditor.hpp   # SceneEditor: draw(objects, texCache, exeDir); per-object collapsing UI with rename, flat color, texture/normal swap, group, collidable, delete
-  UndoHistory.hpp   # UndoHistory: multi-level undo/redo (100 steps) via per-frame change detection — no explicit snapshot calls
-  Dialogs.hpp       # SaveDialog, LoadDialog, AddDialog, SpawnDialog — each owns state + open()/draw()
-  SceneUI.hpp       # SceneUI: main menu bar (File/Edit/Add/View) + FPS overlay + Scene window; ~268 lines
-  Gizmo.hpp         # TransformGizmo: ImGuizmo move/rotate/scale on selected object; writes back pos/rot/scale (YXZ Euler extraction)
-  Picking.hpp       # Viewport click-to-select: screen ray vs mesh triangles (model space, two-sided) + light markers picked in screen space; drawLightMarkers()
-  DefaultGround.hpp # makeDefaultGround(): the starter ground tile as a regular SceneObject (startup + File → New Scene)
-  EditorWidgets.hpp # fileListItems(): shared ImGui file picker (Selectable per file matching extensions)
-  SceneSerializer.hpp # SceneSerializer: save/load vector<SceneObject> to/from INI-style scene.txt
-  stb_image.cpp     # STB_IMAGE_IMPLEMENTATION translation unit
+src/                  # include root: #include "render/Mesh.hpp" etc. (CMake adds ${CMAKE_SOURCE_DIR}/src)
+  main.cpp            # Window/GL init, GLFW callbacks, ImGui, main loop; exeDir()/exePath() helpers
+  render/             # GPU + asset loading — knows nothing about scenes, gameplay, or the editor
+    Shader.hpp        # Shader class: fromFiles(), move-only RAII
+    Mesh.hpp          # Mesh class: static load() via Assimp, draw(), AABB bounds, defaultDiffuse, CPU tris for picking, move-only
+    Texture.hpp       # Texture class: static load() via stb_image, isValid(), move-only RAII
+    RenderDevice.hpp  # RenderDevice: GL state manager; bindShader/bindTexture (cached), drawInstanced, owns instanceVBO_
+    InstanceData.hpp  # InstanceData: 120-byte per-instance GPU struct (model mat4 + normalMat mat3 + tileSize + diffuseColor + useVertexColor)
+    MeshCache.hpp     # MeshCache: loads each mesh once (.fbx/.obj), returns stable const Mesh& (std::map)
+    TextureCache.hpp  # TextureCache: loads each texture path once, returns stable const Texture& (std::map)
+    stb_image.cpp     # STB_IMAGE_IMPLEMENTATION translation unit
+  scene/              # What a level is: plain copyable data + save/load (future: Archetype, ArchetypeCache)
+    SceneObject.hpp   # SceneObject: meshPath/texPath/normalTexPath + non-owning Mesh*/Texture* + TRS + diffuseColor/useVertexColor + groupName; rebuildTransform(), worldAABB()
+    SceneSerializer.hpp # SceneSerializer: save/load vector<SceneObject> to/from INI-style scene.txt
+    DefaultGround.hpp # makeDefaultGround(): the starter ground tile as a regular SceneObject (startup + File → New Scene)
+  game/               # Runtime play (future: scripting)
+    Player.hpp        # Player: WASD+jump+gravity+collision, noclip, eyePosition(), update()
+    Camera.hpp        # Camera: azimuth/elevation, mouse look onCursorPos(), lookDir(), setLocked()
+  editor/             # All ImGui authoring tools
+    SceneUI.hpp       # SceneUI: main menu bar (File/Edit/Add/View) + FPS overlay + Scene window + drawViewport()
+    SceneEditor.hpp   # SceneEditor: draw(objects, texCache, exeDir); per-object collapsing UI with rename, flat color, texture/normal swap, group, collidable, delete
+    Dialogs.hpp       # SaveDialog, LoadDialog, AddDialog, SpawnDialog — each owns state + open()/draw()
+    EditorWidgets.hpp # fileListItems(): shared ImGui file picker (Selectable per file matching extensions)
+    Gizmo.hpp         # TransformGizmo: ImGuizmo move/rotate/scale on selected object; writes back pos/rot/scale (YXZ Euler extraction)
+    Picking.hpp       # Viewport click-to-select: screen ray vs mesh triangles (model space, two-sided) + light markers picked in screen space; drawLightMarkers()
+    UndoHistory.hpp   # UndoHistory: multi-level undo/redo (100 steps) via per-frame change detection — no explicit snapshot calls
 shaders/
   default.vert      # Phong vert: outputs vNormal, vFragPos, vModelPos, vUV, vUV_Affine, vDiffuseColor, vUseVertexColor
   default.frag      # Point light frag: triplanar OR affine UV, normal mapping, flat color override, gl_FrontFacing correction
@@ -55,6 +59,8 @@ modular_terrain_collection/  # 100+ beach/cave terrain OBJs + MTLs (flat Kd colo
 CMakeLists.txt
 toolchain-mingw.cmake
 ```
+
+**Layering rule:** includes only point *down*: `editor/` → `game/` → `scene/` → `render/`. `render/` never includes `scene/`/`game/`/`editor/`; nothing outside `editor/` includes editor files. Always include with the folder prefix (`#include "scene/SceneObject.hpp"`), so a boundary crossing is visible at the include line. If shared logic is needed lower down (e.g. scripting wants ray-vs-mesh from `editor/Picking.hpp`), move that part down a layer rather than including upward.
 
 ## Dependencies (all via FetchContent)
 | Lib | Version | Notes |

@@ -15,17 +15,17 @@
 #  include <windows.h>
 #endif
 
-#include "Shader.hpp"
-#include "Mesh.hpp"
-#include "Player.hpp"
-#include "Texture.hpp"
-#include "SceneObject.hpp"
-#include "SceneUI.hpp"
-#include "RenderDevice.hpp"
-#include "MeshCache.hpp"
-#include "TextureCache.hpp"
-#include "Camera.hpp"
-#include "DefaultGround.hpp"
+#include "render/Shader.hpp"
+#include "render/Mesh.hpp"
+#include "game/Player.hpp"
+#include "render/Texture.hpp"
+#include "scene/SceneObject.hpp"
+#include "editor/SceneUI.hpp"
+#include "render/RenderDevice.hpp"
+#include "render/MeshCache.hpp"
+#include "render/TextureCache.hpp"
+#include "game/Camera.hpp"
+#include "scene/DefaultGround.hpp"
 
 static const int WIDTH  = 800;
 static const int HEIGHT = 600;

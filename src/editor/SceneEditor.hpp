@@ -1,14 +1,14 @@
 #pragma once
 #include <imgui.h>
 #include <glm/gtc/type_ptr.hpp>
-#include "EditorWidgets.hpp"
+#include "editor/EditorWidgets.hpp"
 #include <vector>
 #include <map>
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
-#include "SceneObject.hpp"
-#include "TextureCache.hpp"
+#include "scene/SceneObject.hpp"
+#include "render/TextureCache.hpp"
 
 struct SceneEditor {
     int selectedIdx_     = -1;

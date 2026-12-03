@@ -5,7 +5,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <cmath>
-#include "SceneObject.hpp"
+#include "scene/SceneObject.hpp"
 
 // ── TransformGizmo ────────────────────────────────────────────────────────────
 // Viewport translate/rotate/scale handles for one SceneObject, via ImGuizmo.

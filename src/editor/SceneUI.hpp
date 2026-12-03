@@ -5,13 +5,13 @@
 #include <filesystem>
 #include <string>
 #include <vector>
-#include "SceneObject.hpp"
-#include "SceneEditor.hpp"
-#include "Dialogs.hpp"
-#include "Gizmo.hpp"
-#include "DefaultGround.hpp"
-#include "Picking.hpp"
-#include "UndoHistory.hpp"
+#include "scene/SceneObject.hpp"
+#include "editor/SceneEditor.hpp"
+#include "editor/Dialogs.hpp"
+#include "editor/Gizmo.hpp"
+#include "scene/DefaultGround.hpp"
+#include "editor/Picking.hpp"
+#include "editor/UndoHistory.hpp"
 
 // ── SceneUI ───────────────────────────────────────────────────────────────────
 // Owns the main menu bar, FPS overlay, and Scene ImGui window.

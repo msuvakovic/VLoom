@@ -5,7 +5,7 @@
 #include <cfloat>
 #include <cmath>
 #include <utility>
-#include "SceneObject.hpp"
+#include "scene/SceneObject.hpp"
 
 // ── Viewport picking ──────────────────────────────────────────────────────────
 // Click-to-select: a ray from the camera through the mouse is tested against

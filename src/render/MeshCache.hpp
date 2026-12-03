@@ -1,7 +1,7 @@
 #pragma once
 #include <map>
 #include <string>
-#include "Mesh.hpp"
+#include "render/Mesh.hpp"
 
 // Loads each FBX path once and returns a stable const reference.
 // std::map is used (not unordered_map) because map insertions never

@@ -1,7 +1,7 @@
 #pragma once
 #include <deque>
 #include <vector>
-#include "SceneObject.hpp"
+#include "scene/SceneObject.hpp"
 
 // ── UndoHistory ───────────────────────────────────────────────────────────────
 // Multi-level undo/redo of the whole `objects` vector, driven by change

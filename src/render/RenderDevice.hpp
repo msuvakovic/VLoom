@@ -6,10 +6,10 @@
 #include <unordered_set>
 #include <vector>
 #include <string>
-#include "Shader.hpp"
-#include "Texture.hpp"
-#include "Mesh.hpp"
-#include "InstanceData.hpp"
+#include "render/Shader.hpp"
+#include "render/Texture.hpp"
+#include "render/Mesh.hpp"
+#include "render/InstanceData.hpp"
 
 // Thin abstraction over raw OpenGL calls.
 // Tracks currently bound shader and textures to skip redundant driver calls.

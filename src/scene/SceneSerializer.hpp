@@ -5,9 +5,9 @@
 #include <sstream>
 #include <filesystem>
 #include <iostream>
-#include "SceneObject.hpp"
-#include "MeshCache.hpp"
-#include "TextureCache.hpp"
+#include "scene/SceneObject.hpp"
+#include "render/MeshCache.hpp"
+#include "render/TextureCache.hpp"
 
 // Simple INI-style scene format:
 //   spawn=x y z       — player spawn point (top-level, before any section)

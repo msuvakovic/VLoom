@@ -100,7 +100,7 @@ if(NOT stb_POPULATED)
 endif()
 
 # ── Executable ────────────────────────────────────────────────────────────────
-add_executable(cube_renderer src/main.cpp src/stb_image.cpp)
+add_executable(cube_renderer src/main.cpp src/render/stb_image.cpp)
 target_sources(cube_renderer PRIVATE
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -111,6 +111,7 @@ target_sources(cube_renderer PRIVATE
     ${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp
 )
 target_include_directories(cube_renderer PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
     ${stb_SOURCE_DIR}
     ${imgui_SOURCE_DIR}
     ${imgui_SOURCE_DIR}/backends

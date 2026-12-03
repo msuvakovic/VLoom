@@ -2,7 +2,7 @@
 #include <glm/glm.hpp>
 #include <vector>
 #include <cmath>
-#include "SceneObject.hpp"
+#include "scene/SceneObject.hpp"
 
 class Player {
 public:

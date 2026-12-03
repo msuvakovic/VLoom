@@ -1,8 +1,8 @@
 #pragma once
 #include <filesystem>
-#include "SceneObject.hpp"
-#include "MeshCache.hpp"
-#include "TextureCache.hpp"
+#include "scene/SceneObject.hpp"
+#include "render/MeshCache.hpp"
+#include "render/TextureCache.hpp"
 
 // The starter ground tile: an ordinary SceneObject (movable, deletable, copyable).
 // Used for the startup scene and File → New Scene.

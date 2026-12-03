@@ -1,7 +1,7 @@
 #pragma once
 #include <map>
 #include <string>
-#include "Texture.hpp"
+#include "render/Texture.hpp"
 
 // Loads each texture path once and returns a stable const reference.
 // std::map is used so insertions never invalidate references to existing elements.
