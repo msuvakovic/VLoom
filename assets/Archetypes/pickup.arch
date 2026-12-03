@@ -1,0 +1,4 @@
+# Base for collectible props: not solid, upright, flat-colored.
+collidable=0
+rot=90 0 0
+flatColor=1

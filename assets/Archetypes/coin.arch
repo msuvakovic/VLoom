@@ -1,0 +1,6 @@
+# A coin: inherits collidable/rot/flatColor from pickup.
+parent=pickup
+mesh=coin.fbx
+diffuse=1 0.8 0.1
+scale=1 1 1
+var.value=1

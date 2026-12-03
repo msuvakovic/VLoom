@@ -130,6 +130,13 @@ configure_file("${CMAKE_SOURCE_DIR}/assets/Textures/Bricks076A_1K-JPG (2)/Bricks
 configure_file(${CMAKE_SOURCE_DIR}/assets/Pieces/ground.fbx  ${CMAKE_BINARY_DIR}/ground.fbx     COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/assets/Pieces/ramp1.fbx    ${CMAKE_BINARY_DIR}/ramp1.fbx    COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/assets/Pieces/railing.fbx  ${CMAKE_BINARY_DIR}/railing.fbx  COPYONLY)
+configure_file(${CMAKE_SOURCE_DIR}/assets/Pieces/coin.fbx     ${CMAKE_BINARY_DIR}/coin.fbx     COPYONLY)
+# Archetype definitions (*.arch) live next to the exe, like other assets.
+file(GLOB ARCHETYPE_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets/Archetypes/*.arch)
+foreach(arch ${ARCHETYPE_FILES})
+    get_filename_component(arch_name ${arch} NAME)
+    configure_file(${arch} ${CMAKE_BINARY_DIR}/${arch_name} COPYONLY)
+endforeach()
 configure_file(${CMAKE_SOURCE_DIR}/shaders/default.vert      ${CMAKE_BINARY_DIR}/shaders/default.vert COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/shaders/default.frag      ${CMAKE_BINARY_DIR}/shaders/default.frag COPYONLY)
 

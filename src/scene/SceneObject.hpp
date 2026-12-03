@@ -8,11 +8,16 @@
 #include "render/Mesh.hpp"
 #include "render/Texture.hpp"
 
+struct Archetype;   // scene/Archetype.hpp
+
 struct SceneObject {
     enum class Type { Mesh, PointLight };
 
     Type           type      = Type::Mesh;
     uint32_t       id        = 0;   // stable, never reused; 0 = unassigned (see scene/ObjectIds.hpp)
+    std::string      archetypeName;            // "" = plain object (no inheritance)
+    const Archetype* archetype    = nullptr;   // non-owning; points into ArchetypeCache
+    uint32_t         overrideMask = 0;         // ArchField bits this instance sets itself (see scene/Archetype.hpp)
     std::string    label;
     std::string    meshPath;           // basename relative to exe, e.g. "ramp1.fbx"
     std::string    texPath;            // basename relative to exe, e.g. "bricks_color.jpg"

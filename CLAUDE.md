@@ -28,6 +28,8 @@ src/                  # include root: #include "render/Mesh.hpp" etc. (CMake add
   scene/              # What a level is: plain copyable data + save/load (future: Archetype, ArchetypeCache)
     SceneObject.hpp   # SceneObject: meshPath/texPath/normalTexPath + non-owning Mesh*/Texture* + TRS + diffuseColor/useVertexColor + groupName; rebuildTransform(), worldAABB()
     SceneSerializer.hpp # SceneSerializer: save/load vector<SceneObject> to/from INI-style scene.txt
+    Archetype.hpp     # Archetype struct, ArchField bits, copyArchFields() (the one field list), archetypeDefaults(), resolve(), resolveInstancesOf()
+    ArchetypeCache.hpp # ArchetypeCache: loads <name>.arch once (std::map, stable refs), recursive parents, cycle cutting, reload(), available(), errors()
     ObjectIds.hpp     # IdAllocator: stable never-reused object IDs; ensure() assigns/repairs per frame; indexOfId()
     DefaultGround.hpp # makeDefaultGround(): the starter ground tile as a regular SceneObject (startup + File → New Scene)
   game/               # Runtime play (future: scripting)
@@ -46,6 +48,7 @@ shaders/
   default.frag      # Point light frag: triplanar OR affine UV, normal mapping, flat color override, gl_FrontFacing correction
 assets/
   Pieces/           # 79 binary FBX pieces (see Asset library section for full list)
+  Archetypes/       # *.arch archetype definitions — all copied next to the exe (CMake file(GLOB) + configure_file). Samples: pickup → coin → big_coin
   Textures/
     Bricks076A_1K-JPG (2)/
       Bricks076A_1K-JPG_Color.jpg        # → copied to build as bricks_color.jpg (active)
@@ -108,6 +111,7 @@ toolchain-mingw.cmake
 
 ### SceneObject
 - Non-owning `Mesh*` (into `MeshCache`) and non-owning `const Texture*` (into `TextureCache`). Also stores `meshPath` and `texPath` (basenames relative to exe) for serialization.
+- Archetype link: `archetypeName` ("" = plain object), non-owning `const Archetype* archetype` (into `ArchetypeCache`), `overrideMask` (`ArchField` bits the instance sets itself). `Archetype` is only forward-declared in `SceneObject.hpp`.
 - Fields: `id` (stable `uint32_t`, see below), `pos`, `rot` (Euler degrees), `scale`, composed `glm::mat4 transform`, `texTile`, `collidable`, `groupName`.
 - `type` (`Type::Mesh` / `Type::PointLight`) + `lightIntensity` (PointLight only; light color reuses `diffuseColor`).
 - Flat color: `diffuseColor` (vec3, default white) + `useVertexColor` (bool, default false). When true, the fragment shader skips the texture sample and uses `diffuseColor` directly. Auto-initialized from `mesh->defaultDiffuse` in AddDialog.
@@ -122,6 +126,15 @@ toolchain-mingw.cmake
 - `raiseTo(n)` only raises the counter — used for a scene file's `nextId=`, so undoing back to a pre-load scene can't collide with loaded IDs. `ensure()` also bumps `next_` past any ID already present.
 - `indexOfId(objects, id)` → index or -1. Use IDs, not vector indices or labels, for anything that must survive delete/undo (selection restore after undo already does).
 - Editor shows `ID n` (disabled text) at the top of each expanded object.
+
+### Archetypes (scene/Archetype.hpp, scene/ArchetypeCache.hpp) — step 2 of the plan done
+- **Status:** data model, cache, and resolution are implemented and unit-tested, but **not wired into the app yet** — nothing creates archetype instances until step 3 (scene file `archetype=` + delta save) and step 4 (editor UI). `main.cpp` doesn't construct an `ArchetypeCache` yet.
+- `ArchField` bits: `Type` (archetype-only, never overridable), `Mesh`, `Tex`, `NormalTex`, `Rot`, `Scale`, `Tile`, `Collidable`, `FlatColor`, `Diffuse`, `Intensity`; `All`, `Overridable = All & ~Type`. Per-instance-only fields (`id`, `label`, `groupName`, `pos`) have no bit. Use `namespace AF = ArchField;` locally — **never `using namespace ArchField`** (its `Mesh` bit clashes with the `Mesh` class).
+- `Archetype`: `name` (file stem), `parentName`, non-owning `parent`, `found`, `defined` (bits this file sets), `values` (a `SceneObject` used as field storage), `vars` (this file's `var.*`). `findVar(key)` walks up the chain; `allVars()` merges root→leaf (child wins).
+- **`copyArchFields(dst, src, mask)` is the single list of archetype-controlled fields.** Adding a field = new `ArchField` bit + branch in `copyArchFields` + parser key in `ArchetypeCache::parseInto_` + `UndoHistory::sameObj`.
+- `archetypeDefaults(arch)`: engine defaults (`SceneObject{}`) then each archetype root→leaf. `resolve(obj)`: copies defaults into every field not in `obj.overrideMask` (Type always from archetype), then `rebuildTransform()`; no-op for plain objects. `resolveInstancesOf(objects, arch)` re-resolves instances of `arch` or any descendant.
+- `ArchetypeCache(meshCache, texCache, dir)`: `get(name)` inserts the map entry *before* parsing (stable ref; recursive parent loads that loop back find it), then links the parent. Cycle rule: a parent link that would loop back is refused (that archetype becomes a root) and an error is recorded; `parent=self` likewise. Missing file → `found=false` (resolves to engine defaults); missing parent → parent entry with `found=false`. `reload(name)` re-parses in place (pointers from instances/children stay valid) — caller then runs `resolveInstancesOf`. `available()` lists `*.arch` stems; `errors()` collects messages (also printed to stderr).
+- `.arch` format: same keys as scene files (`type`, `mesh`, `tex`, `normalTex`, `rot`, `scale`, `tile`, `collidable`, `flatColor`, `diffuse`, `intensity`) + `parent=` + `var.<name>=`. `#` comments, including trailing ` # ...` after a value. Unknown keys are reported, not fatal. Paths resolve relative to the archetype directory (= exe dir).
 
 ### SceneEditor
 - `draw(vector<SceneObject>& objects, TextureCache&, exeDir)` — renders groups, then ungrouped objects. The ground is an ordinary object (no special section).
@@ -348,8 +361,8 @@ toolchain-mingw.cmake
 
   **Build order**
   1. ~~**Stable object IDs**~~ — done (`scene/ObjectIds.hpp`, see "Stable object IDs" above).
-  2. `Archetype` + `ArchetypeCache` + `resolve()` (load-only; hand-written `.arch` files).
-  3. Delta serialization + override mask.
+  2. ~~`Archetype` + `ArchetypeCache` + `resolve()`~~ — done (see "Archetypes" above; not yet wired into the app).
+  3. Delta serialization + override mask — also construct `ArchetypeCache` in `main.cpp` and pass it to `SceneSerializer::load`, which binds `archetype` from `archetypeName` and calls `resolve()`.
   4. Editor: Add-from-archetype, override markers, Revert, Apply to Archetype, Create Archetype.
   5. `var.*` custom variables (feeds scripting).
   6. Then scripting attaches per-archetype (`script=` field).
