@@ -165,6 +165,7 @@ private:
 
             if (open) {
                 ImGui::Indent();
+                ImGui::TextDisabled("ID %u", obj.id);
 
                 if (obj.type == SceneObject::Type::PointLight) {
                     // ── Light properties ─────────────────────────────────────

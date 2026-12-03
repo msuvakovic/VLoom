@@ -60,7 +60,7 @@ private:
     // Field-by-field compare of everything the editor can change.
     // `transform` is derived from pos/rot/scale; mesh/tex pointers follow their paths.
     static bool sameObj(const SceneObject& a, const SceneObject& b) {
-        return a.type == b.type && a.label == b.label && a.groupName == b.groupName &&
+        return a.id == b.id && a.type == b.type && a.label == b.label && a.groupName == b.groupName &&
                a.meshPath == b.meshPath && a.texPath == b.texPath &&
                a.normalTexPath == b.normalTexPath &&
                a.pos == b.pos && a.rot == b.rot && a.scale == b.scale &&

@@ -1,16 +1,20 @@
 #pragma once
 #include <string>
+#include <cstdlib>
 #include <vector>
 #include <fstream>
 #include <sstream>
 #include <filesystem>
 #include <iostream>
 #include "scene/SceneObject.hpp"
+#include "scene/ObjectIds.hpp"
 #include "render/MeshCache.hpp"
 #include "render/TextureCache.hpp"
 
 // Simple INI-style scene format:
 //   spawn=x y z       — player spawn point (top-level, before any section)
+//   nextId=N          — ID allocator high-water mark (top-level); IDs are never reused
+//   id=N              — per-object stable ID (missing in old files → assigned on load)
 //   [platform]        — legacy (pre-modular-ground) files only; loaded as a regular [object]
 //   [object]          — one per scene object
 //   label=Ramp
@@ -26,19 +30,29 @@
 
 namespace SceneSerializer {
 
+// Lenient unsigned parse: malformed or missing numbers become 0 instead of throwing
+// (an object with id 0 just gets a fresh ID from IdAllocator::ensure).
+inline uint32_t parseU32(const std::string& s) {
+    char* end = nullptr;
+    unsigned long v = std::strtoul(s.c_str(), &end, 10);
+    return (end == s.c_str()) ? 0u : (uint32_t)v;
+}
+
 inline bool save(const std::string& filePath,
                  const std::vector<SceneObject>& objects,
-                 glm::vec3 spawnPos) {
+                 glm::vec3 spawnPos, const IdAllocator& ids) {
     std::ofstream f(filePath);
     if (!f) { std::cerr << "Scene save failed: " << filePath << '\n'; return false; }
 
     f << "spawn=" << spawnPos.x << ' ' << spawnPos.y << ' ' << spawnPos.z << '\n';
+    f << "nextId=" << ids.next() << '\n';
     f << '\n';
 
     auto writeObj = [&](const SceneObject& obj) {
         f << "[object]\n";
         if (obj.type == SceneObject::Type::PointLight) {
             f << "type=light\n";
+            f << "id="        << obj.id << '\n';
             f << "label="     << obj.label << '\n';
             f << "pos="       << obj.pos.x << ' ' << obj.pos.y << ' ' << obj.pos.z << '\n';
             f << "diffuse="   << obj.diffuseColor.r << ' ' << obj.diffuseColor.g << ' ' << obj.diffuseColor.b << '\n';
@@ -46,6 +60,7 @@ inline bool save(const std::string& filePath,
             f << '\n';
             return;
         }
+        f << "id="    << obj.id    << '\n';
         f << "label=" << obj.label << '\n';
         f << "mesh="  << obj.meshPath << '\n';
         f << "tex="   << obj.texPath  << '\n';
@@ -70,7 +85,7 @@ inline bool save(const std::string& filePath,
 inline bool load(const std::string& filePath,
                  MeshCache& meshCache, TextureCache& texCache,
                  std::vector<SceneObject>& objects,
-                 glm::vec3& spawnPos) {
+                 glm::vec3& spawnPos, IdAllocator& ids) {
     std::ifstream f(filePath);
     if (!f) { std::cerr << "Scene load failed: " << filePath << '\n'; return false; }
 
@@ -83,6 +98,7 @@ inline bool load(const std::string& filePath,
     // Accumulate fields for the current object, then flush into the vector.
     struct Pending {
         std::string label, meshPath, texPath, normalTexPath, groupName;
+        uint32_t id = 0;
         glm::vec3 pos{0.0f}, rot{0.0f}, scale{1.0f};
         glm::vec3 diffuseColor{1.0f};
         float tile      = 1.0f;
@@ -97,6 +113,7 @@ inline bool load(const std::string& filePath,
         if (!cur.active) return;
         SceneObject obj;
         obj.label = cur.label;
+        obj.id    = cur.id;
         if (cur.isLight) {
             obj.type           = SceneObject::Type::PointLight;
             obj.pos            = cur.pos;
@@ -143,6 +160,8 @@ inline bool load(const std::string& filePath,
             if (eq2 != std::string::npos && line.substr(0, eq2) == "spawn") {
                 std::istringstream ss(line.substr(eq2 + 1));
                 ss >> spawnPos.x >> spawnPos.y >> spawnPos.z;
+            } else if (eq2 != std::string::npos && line.substr(0, eq2) == "nextId") {
+                ids.raiseTo(parseU32(line.substr(eq2 + 1)));
             }
             continue;
         }
@@ -153,6 +172,7 @@ inline bool load(const std::string& filePath,
         std::string val = line.substr(eq + 1);
 
         if      (key == "label") { cur.label    = val; }
+        else if (key == "id")    { cur.id       = parseU32(val); }
         else if (key == "type")  { cur.isLight  = (val == "light"); }
         else if (key == "mesh")  { cur.meshPath = val; }
         else if (key == "tex")   { cur.texPath  = val; }
@@ -170,6 +190,7 @@ inline bool load(const std::string& filePath,
     flush(); // last object
 
     std::cout << "Scene loaded: " << filePath << " (" << objects.size() << " objects)\n";
+    ids.ensure(objects);   // legacy files without id= get IDs now
     return true;
 }
 

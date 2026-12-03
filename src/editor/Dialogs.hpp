@@ -17,8 +17,8 @@ struct SaveDialog {
 
     void open() { wantOpen_ = true; }
 
-    void draw(std::vector<SceneObject>& objects,
-              glm::vec3 spawnPos, const std::filesystem::path& exeDir) {
+    void draw(std::vector<SceneObject>& objects, glm::vec3 spawnPos, const IdAllocator& ids,
+              const std::filesystem::path& exeDir) {
         if (wantOpen_) { ImGui::OpenPopup("Save Scene##dlg"); wantOpen_ = false; }
         if (!ImGui::BeginPopupModal("Save Scene##dlg", nullptr,
                                     ImGuiWindowFlags_AlwaysAutoResize)) return;
@@ -29,7 +29,7 @@ struct SaveDialog {
         ImGui::Spacing();
         if (ImGui::Button("Save", ImVec2(100, 0))) {
             if (buf[0] != '\0')
-                SceneSerializer::save((exeDir / (std::string(buf) + ".txt")).string(), objects, spawnPos);
+                SceneSerializer::save((exeDir / (std::string(buf) + ".txt")).string(), objects, spawnPos, ids);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -47,7 +47,7 @@ struct LoadDialog {
 
     void draw(MeshCache& meshCache, TextureCache& texCache,
               std::vector<SceneObject>& objects,
-              glm::vec3& spawnOut, bool& spawnLoaded,
+              glm::vec3& spawnOut, bool& spawnLoaded, IdAllocator& ids,
               const std::filesystem::path& exeDir)
     {
         if (wantOpen_) { ImGui::OpenPopup("Load Scene##dlg"); wantOpen_ = false; }
@@ -76,7 +76,7 @@ struct LoadDialog {
             if (buf[0] != '\0') {
                 std::string fname = std::string(buf) + ".txt";
                 error.clear();
-                bool ok = SceneSerializer::load((exeDir / fname).string(), meshCache, texCache, objects, spawnOut);
+                bool ok = SceneSerializer::load((exeDir / fname).string(), meshCache, texCache, objects, spawnOut, ids);
                 if (ok) spawnLoaded = true;
                 if (!ok) {
                     error = "File not found: " + fname;

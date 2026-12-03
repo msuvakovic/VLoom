@@ -12,6 +12,7 @@
 #include "scene/DefaultGround.hpp"
 #include "editor/Picking.hpp"
 #include "editor/UndoHistory.hpp"
+#include "scene/ObjectIds.hpp"
 
 // ── SceneUI ───────────────────────────────────────────────────────────────────
 // Owns the main menu bar, FPS overlay, and Scene ImGui window.
@@ -137,8 +138,8 @@ public:
 
         // Dialog bodies — must be invoked every frame so their modal popups can
         // render. The triggers now live in the main menu bar (File / Edit / Add).
-        save_.draw(objects, spawnPos, exeDir);
-        load_.draw(meshCache, texCache, objects, pendingSpawn, hasPendingSpawn, exeDir);
+        save_.draw(objects, spawnPos, ids_, exeDir);
+        load_.draw(meshCache, texCache, objects, pendingSpawn, hasPendingSpawn, ids_, exeDir);
         add_.draw(meshCache, texCache, objects, playerPos, exeDir);
         if (spawn_.draw(spawnPos, playerPos)) {
             pendingSpawn    = spawnPos;
@@ -197,10 +198,18 @@ public:
             editor_.revealSelected_ = hit >= 0;
         }
 
+        // Give any new object (Add, Paste, Add Light, New Scene, ...) its stable ID
+        // before undo records the frame, so every snapshot has IDs.
+        ids_.ensure(objects);
+
         // Record an undo step for whatever changed this frame, once no widget
         // or gizmo drag is still in progress (see UndoHistory).
         history_.track(objects, ImGui::IsAnyItemActive() || gizmoDragging);
     }
+
+    // Assign IDs to any objects that lack one. drawViewport() does this every
+    // frame; main.cpp calls it once at startup for the initial scene.
+    void ensureIds(std::vector<SceneObject>& objects) { ids_.ensure(objects); }
 
     // Set by LoadDialog when a scene with a spawn point is loaded.
     // main.cpp reads and clears these each frame.
@@ -249,21 +258,17 @@ private:
         clipboardValid_ = true;
     }
 
-    // Undo/redo, keeping the same object selected (matched by label) when it
+    // Undo/redo, keeping the same object selected (matched by stable ID) when it
     // still exists in the restored scene.
     void doUndoRedo(std::vector<SceneObject>& objects, bool redo) {
-        std::string selLabel;
         int sel = editor_.selectedIdx_;
-        if (sel >= 0 && sel < (int)objects.size()) selLabel = objects[sel].label;
+        uint32_t selId = (sel >= 0 && sel < (int)objects.size()) ? objects[sel].id : 0;
 
         if (redo) history_.redo(objects);
         else      history_.undo(objects);
 
-        editor_.selectedIdx_     = -1;
+        editor_.selectedIdx_     = indexOfId(objects, selId);
         editor_.editingLabelIdx_ = -1;
-        if (!selLabel.empty())
-            for (int i = 0; i < (int)objects.size(); ++i)
-                if (objects[i].label == selLabel) { editor_.selectedIdx_ = i; break; }
     }
 
     void doPaste(std::vector<SceneObject>& objects,
@@ -323,6 +328,7 @@ private:
     SpawnDialog spawn_;
     TransformGizmo gizmo_;
     UndoHistory    history_;
+    IdAllocator    ids_;
     ImGuiStyle  defaultStyle_;
     int         scaleIdx_      = 0;
     bool        showFps_       = true;

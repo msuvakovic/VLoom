@@ -129,6 +129,7 @@ int main() {
     std::vector<SceneObject> objects;
     objects.push_back(makeDefaultGround(meshCache, texCache, exeDir()));
     if (!objects[0].mesh->vao) { glfwTerminate(); return 1; }
+    sceneUI.ensureIds(objects);
 
     {
         SceneObject obj;

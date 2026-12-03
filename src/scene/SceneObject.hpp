@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <cstdint>
 #include <cfloat>
 #include <utility>
 #include <glm/glm.hpp>
@@ -11,6 +12,7 @@ struct SceneObject {
     enum class Type { Mesh, PointLight };
 
     Type           type      = Type::Mesh;
+    uint32_t       id        = 0;   // stable, never reused; 0 = unassigned (see scene/ObjectIds.hpp)
     std::string    label;
     std::string    meshPath;           // basename relative to exe, e.g. "ramp1.fbx"
     std::string    texPath;            // basename relative to exe, e.g. "bricks_color.jpg"

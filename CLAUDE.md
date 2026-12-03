@@ -28,6 +28,7 @@ src/                  # include root: #include "render/Mesh.hpp" etc. (CMake add
   scene/              # What a level is: plain copyable data + save/load (future: Archetype, ArchetypeCache)
     SceneObject.hpp   # SceneObject: meshPath/texPath/normalTexPath + non-owning Mesh*/Texture* + TRS + diffuseColor/useVertexColor + groupName; rebuildTransform(), worldAABB()
     SceneSerializer.hpp # SceneSerializer: save/load vector<SceneObject> to/from INI-style scene.txt
+    ObjectIds.hpp     # IdAllocator: stable never-reused object IDs; ensure() assigns/repairs per frame; indexOfId()
     DefaultGround.hpp # makeDefaultGround(): the starter ground tile as a regular SceneObject (startup + File → New Scene)
   game/               # Runtime play (future: scripting)
     Player.hpp        # Player: WASD+jump+gravity+collision, noclip, eyePosition(), update()
@@ -107,13 +108,20 @@ toolchain-mingw.cmake
 
 ### SceneObject
 - Non-owning `Mesh*` (into `MeshCache`) and non-owning `const Texture*` (into `TextureCache`). Also stores `meshPath` and `texPath` (basenames relative to exe) for serialization.
-- Fields: `pos`, `rot` (Euler degrees), `scale`, composed `glm::mat4 transform`, `texTile`, `collidable`, `groupName`.
+- Fields: `id` (stable `uint32_t`, see below), `pos`, `rot` (Euler degrees), `scale`, composed `glm::mat4 transform`, `texTile`, `collidable`, `groupName`.
 - `type` (`Type::Mesh` / `Type::PointLight`) + `lightIntensity` (PointLight only; light color reuses `diffuseColor`).
 - Flat color: `diffuseColor` (vec3, default white) + `useVertexColor` (bool, default false). When true, the fragment shader skips the texture sample and uses `diffuseColor` directly. Auto-initialized from `mesh->defaultDiffuse` in AddDialog.
 - Per-object normal map: `normalTexPath` (basename, empty = use scene default) + non-owning `const Texture* normalTex` (nullptr = use scene default).
 - `rebuildTransform()` composes translate → rotateY → rotateX → rotateZ → scale.
 - No `draw()` method — rendering is exclusively through the instanced path in `main.cpp`.
 - Copyable (`= default`; shallow copy is safe since all pointers are non-owning). Safe to store in `std::vector<SceneObject>` and snapshot for undo.
+
+### Stable object IDs (scene/ObjectIds.hpp)
+- `SceneObject::id` — `uint32_t`, 0 = unassigned. **Never reused**: `IdAllocator::next_` only grows (across delete, New Scene, load, undo), so a stored reference to a deleted object's ID fails to resolve instead of silently hitting a different object.
+- `IdAllocator` is owned by `SceneUI` (`ids_`). `ensure(objects)` runs every frame in `drawViewport()` *before* `history_.track()`, so every creation path (Add, Paste, Add Light, New Scene, Load, legacy files) gets IDs without per-site code, and undo snapshots always contain IDs. It also repairs duplicates (first occurrence keeps its ID). `main.cpp` calls `sceneUI.ensureIds(objects)` once at startup.
+- `raiseTo(n)` only raises the counter — used for a scene file's `nextId=`, so undoing back to a pre-load scene can't collide with loaded IDs. `ensure()` also bumps `next_` past any ID already present.
+- `indexOfId(objects, id)` → index or -1. Use IDs, not vector indices or labels, for anything that must survive delete/undo (selection restore after undo already does).
+- Editor shows `ID n` (disabled text) at the top of each expanded object.
 
 ### SceneEditor
 - `draw(vector<SceneObject>& objects, TextureCache&, exeDir)` — renders groups, then ungrouped objects. The ground is an ordinary object (no special section).
@@ -136,7 +144,7 @@ toolchain-mingw.cmake
 
 ### SceneUI
 - Header-only class (`SceneUI.hpp`, ~268 lines) that orchestrates the full ImGui UI.
-- Owns: `SceneEditor editor_`, `SpawnDialog spawn_`, `SaveDialog save_`, `LoadDialog load_`, `AddDialog add_`, `ImGuiStyle defaultStyle_`, `scaleIdx_`, `showFps_`, `Clipboard clipboard_`, `bool clipboardValid_`, `TransformGizmo gizmo_`, `UndoHistory history_`.
+- Owns: `SceneEditor editor_`, `SpawnDialog spawn_`, `SaveDialog save_`, `LoadDialog load_`, `AddDialog add_`, `ImGuiStyle defaultStyle_`, `scaleIdx_`, `showFps_`, `Clipboard clipboard_`, `bool clipboardValid_`, `TransformGizmo gizmo_`, `UndoHistory history_`, `IdAllocator ids_`.
 - Public: `glm::vec3 pendingSpawn`; `bool hasPendingSpawn` — set by LoadDialog and SpawnDialog; read+cleared by `main.cpp` each frame.
 - `init(const ImGuiStyle&)` — call once after `ImGui::CreateContext()`.
 - `draw(cursorLocked, useAffineMapping&, useNormalMap&, noclip&, exeDir, meshCache, texCache, objects, playerPos, spawnPos&)` — early-return if cursor locked.
@@ -151,11 +159,11 @@ toolchain-mingw.cmake
 - **Copy/paste**: `Clipboard` struct holds `meshPath`, `texPath`, `label`, `groupName`, `pos`, `rot`, `scale`, `diffuseColor`, `texTile`, `collidable`, `useVertexColor`. Ctrl+C/V/Z/Y handled via both menu items and keyboard shortcuts (guarded by `!io.WantTextInput`).
 
 ### SceneSerializer
-- `save(filePath, objects, spawnPos)` / `load(filePath, meshCache, texCache, objects, spawnPos)` — header-only, no new dependencies.
-- INI-style format: top-level `spawn=x y z`, then `[object]` sections. Legacy `[platform]` sections (older files) load as an ordinary object; saves never write `[platform]`.
-- Fields per section: `label`, `mesh`, `tex`, `pos`, `rot`, `scale`, `tile`, `collidable`, `flatColor`, `diffuse`, `normalTex`, `group`.
+- `save(filePath, objects, spawnPos, const IdAllocator&)` / `load(filePath, meshCache, texCache, objects, spawnPos, IdAllocator&)` — header-only, no new dependencies.
+- INI-style format: top-level `spawn=x y z` and `nextId=N`, then `[object]` sections. Legacy `[platform]` sections (older files) load as an ordinary object; saves never write `[platform]`.
+- Fields per section: `id`, `label`, `mesh`, `tex`, `pos`, `rot`, `scale`, `tile`, `collidable`, `flatColor`, `diffuse`, `normalTex`, `group`.
 - Asset paths are basenames; resolved relative to the scene file's directory (= exe dir) on load.
-- Load clears `objects` and sets `spawnPos`. Missing `spawn=` leaves `spawnPos` unchanged.
+- Load clears `objects` and sets `spawnPos`. Missing `spawn=` leaves `spawnPos` unchanged. `nextId=` raises the allocator; objects without (or with malformed) `id=` get fresh IDs at the end of load (`ids.ensure`). IDs parse leniently (`parseU32`, no exceptions).
 - Returns `bool` — `false` if file not found; caller checks `mesh->vao == 0` per object to detect missing FBX.
 
 ### TransformGizmo
@@ -170,7 +178,7 @@ toolchain-mingw.cmake
 - **Change detection, not explicit snapshots.** `track(objects, editInProgress)` runs once per frame at the end of `SceneUI::drawViewport()`. It keeps `settled_` (scene as of the last frame with no edit in progress). If nothing is in progress (`!ImGui::IsAnyItemActive()` and gizmo not dragging) and `objects` differs from `settled_` (field-by-field `sameObj`), `settled_` is pushed as one undo step.
 - Consequence: *every* path that changes `objects` is undoable with no extra code — Scene-window widgets (drags, renames, colors, texture/normal picks, checkboxes, group edits), Add/Paste/Delete/Add Light, New Scene, Load Scene, gizmo. A continuous drag or a typing session collapses into one step.
 - **When adding a new editable `SceneObject` field, add it to `UndoHistory::sameObj()`** or edits to it won't be recorded.
-- `undo()`/`redo()` set `settled_` to the restored state so the restore itself isn't recorded. `SceneUI::doUndoRedo()` re-selects the previously selected object by label if it still exists.
+- `undo()`/`redo()` set `settled_` to the restored state so the restore itself isn't recorded. `SceneUI::doUndoRedo()` re-selects the previously selected object by ID (`indexOfId`) if it still exists. `id` is part of `sameObj()`.
 - Not undone: spawn point, View-menu toggles (they aren't in `objects`).
 
 ### Viewport selection (Picking.hpp)
@@ -325,7 +333,7 @@ toolchain-mingw.cmake
     Any `SceneObject` field may appear; absent fields inherit from the parent (or engine defaults).
   - **`Archetype` struct:** name, `const Archetype* parent` (non-owning), a set of *defined* fields (which keys this file sets) + their values, `vars` map. Copyable plain data.
   - **`ArchetypeCache`:** same pattern as `MeshCache`/`TextureCache` — `std::map<std::string, Archetype>` so references stay stable; `get(name)` loads once and recursively loads the parent; detects parent cycles (error + treat as no parent). Resolves `mesh`/`tex` through `MeshCache`/`TextureCache`, so GPU resources stay owned by those caches. `reload(name)` for editing.
-  - **`SceneObject` additions:** `std::string archetypeName` + non-owning `const Archetype* archetype` (nullptr = plain object, current behavior); `uint32_t overrideMask` (bit per overridable field: mesh, tex, normalTex, rot, scale, tile, collidable, flatColor, diffuse, intensity, …; pos is always per-instance); `uint32_t id` (stable object ID — prerequisite, see below).
+  - **`SceneObject` additions:** `std::string archetypeName` + non-owning `const Archetype* archetype` (nullptr = plain object, current behavior); `uint32_t overrideMask` (bit per overridable field: mesh, tex, normalTex, rot, scale, tile, collidable, flatColor, diffuse, intensity, …; pos is always per-instance). (`id` already exists.)
   - **Resolve-on-change, not per frame:** `resolve(obj)` walks engine defaults → archetype chain (root first) → instance overrides, and writes final values into the ordinary flat fields (`mesh`, `tex`, `scale`, `diffuseColor`, …), then `rebuildTransform()`. Called on load, add, paste, override revert, and for every instance when an archetype changes. Render loop, `Player` collision, and picking keep reading flat fields only → zero per-frame cost, no renderer changes.
   - **Override tracking:** editing a field in the Scene window (or gizmo rotate/scale) sets its bit in `overrideMask`. Move (pos) never counts as an override.
   - **Serialization (delta):** an instance writes `archetype=coin`, `id`, `label`, `pos`, plus only fields whose override bit is set. Plain objects (no archetype) save exactly as today → old scenes load unchanged. On load: set fields from file, mark them overridden, `resolve()`.
@@ -335,11 +343,11 @@ toolchain-mingw.cmake
     - "Apply to Archetype": write the instance's overridden fields into the `.arch` file, clear its bits, re-resolve all instances.
     - "Create Archetype from Object": save a plain object's fields as a new `.arch` and convert it to an instance.
     - Archetype editor window (later): edit an archetype directly; live-updates all instances.
-  - **Undo:** add `archetypeName` + `overrideMask` (+ `id`) to `UndoHistory::sameObj()`. Archetype *file* edits aren't in `objects`, so they're not undoable by the current history — either snapshot archetype state alongside objects or accept it as non-undoable (decide when implementing).
+  - **Undo:** add `archetypeName` + `overrideMask` to `UndoHistory::sameObj()` (`id` is already there). Archetype *file* edits aren't in `objects`, so they're not undoable by the current history — either snapshot archetype state alongside objects or accept it as non-undoable (decide when implementing).
   - **Copy/paste:** clipboard carries `archetypeName` + `overrideMask`; paste resolves through the cache. Simplest: make the clipboard a `SceneObject` copy instead of the hand-maintained `Clipboard` struct.
 
   **Build order**
-  1. **Stable object IDs** — `uint32_t id` on `SceneObject`, monotonically assigned (`nextId_` in scene), serialized, preserved through undo/paste-as-new-ID. Needed by archetypes, scripting (`find`, references between objects), and robust selection (select by ID instead of index/label).
+  1. ~~**Stable object IDs**~~ — done (`scene/ObjectIds.hpp`, see "Stable object IDs" above).
   2. `Archetype` + `ArchetypeCache` + `resolve()` (load-only; hand-written `.arch` files).
   3. Delta serialization + override mask.
   4. Editor: Add-from-archetype, override markers, Revert, Apply to Archetype, Create Archetype.
