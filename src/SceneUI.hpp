@@ -64,6 +64,15 @@ public:
                     doCopy(objects);
                 if (ImGui::MenuItem("Paste", "Ctrl+V", false, clipboardValid_))
                     doPaste(objects, meshCache, texCache, exeDir);
+                ImGui::Separator();
+                if (ImGui::MenuItem("Set Spawn Point...")) spawn_.open(spawnPos);
+                ImGui::EndMenu();
+            }
+
+            // Add -------------------------------------------------------------
+            if (ImGui::BeginMenu("Add")) {
+                if (ImGui::MenuItem("Object...")) add_.open();
+                if (ImGui::MenuItem("Point Light")) addLight(objects, playerPos);
                 ImGui::EndMenu();
             }
 
@@ -110,19 +119,16 @@ public:
         if (!load_.error.empty())
             ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", load_.error.c_str());
 
+        // Dialog bodies — must be invoked every frame so their modal popups can
+        // render. The triggers now live in the main menu bar (File / Edit / Add).
         save_.draw(platform, objects, spawnPos, exeDir);
         load_.draw(meshCache, texCache, platform, objects, pendingSpawn, hasPendingSpawn, exeDir);
-
-        if (ImGui::Button("Set Spawn")) spawn_.open(spawnPos);
+        add_.draw(meshCache, texCache, objects, editor_.undoObjects_, editor_.hasUndo_, playerPos, exeDir);
         if (spawn_.draw(spawnPos, playerPos)) {
             pendingSpawn    = spawnPos;
             hasPendingSpawn = true;
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Add Object")) add_.open();
-        add_.draw(meshCache, texCache, objects, editor_.undoObjects_, editor_.hasUndo_, playerPos, exeDir);
 
-        ImGui::Separator();
         editor_.draw(platform, objects, texCache, exeDir);
 
         // ── Keyboard shortcuts ─────────────────────────────────────────────────
@@ -144,11 +150,33 @@ public:
     bool      hasPendingSpawn = false;
 
 private:
+    // ── Spawn a new point light at the player, with a unique label ─────────────
+    void addLight(std::vector<SceneObject>& objects, glm::vec3 playerPos) {
+        SceneObject light;
+        light.type           = SceneObject::Type::PointLight;
+        light.pos            = playerPos;
+        light.diffuseColor   = glm::vec3(1.0f);
+        light.lightIntensity = 1.0f;
+        light.collidable     = false;
+        std::string base = "Point Light";
+        light.label = base;
+        int suffix = 2; bool clash;
+        do {
+            clash = false;
+            for (auto& e : objects) if (e.label == light.label) { clash = true; break; }
+            if (clash) light.label = base + " " + std::to_string(suffix++);
+        } while (clash);
+        editor_.undoObjects_ = objects;
+        editor_.hasUndo_     = true;
+        objects.push_back(std::move(light));
+    }
+
     // ── Clipboard actions (shared by menu items and keyboard shortcuts) ────────
     void doCopy(const std::vector<SceneObject>& objects) {
         int sel = editor_.selectedIdx_;
         if (sel < 0 || sel >= (int)objects.size()) return;
         auto& src             = objects[sel];
+        clipboard_.type           = src.type;
         clipboard_.meshPath       = src.meshPath;
         clipboard_.texPath        = src.texPath;
         clipboard_.label          = src.label;
@@ -161,6 +189,7 @@ private:
         clipboard_.texTile        = src.texTile;
         clipboard_.collidable     = src.collidable;
         clipboard_.useVertexColor = src.useVertexColor;
+        clipboard_.lightIntensity = src.lightIntensity;
         clipboardValid_ = true;
     }
 
@@ -179,21 +208,7 @@ private:
         editor_.undoObjects_ = objects;
         editor_.hasUndo_     = true;
         SceneObject obj;
-        obj.meshPath   = clipboard_.meshPath;
-        obj.texPath    = clipboard_.texPath;
-        obj.mesh       = &meshCache.get((exeDir / obj.meshPath).string());
-        obj.tex        = &texCache.get((exeDir / obj.texPath).string());
-        obj.pos        = clipboard_.pos;
-        obj.rot        = clipboard_.rot;
-        obj.scale      = clipboard_.scale;
-        obj.normalTexPath  = clipboard_.normalTexPath;
-        if (!obj.normalTexPath.empty())
-            obj.normalTex = &texCache.get((exeDir / obj.normalTexPath).string());
-        obj.texTile        = clipboard_.texTile;
-        obj.collidable     = clipboard_.collidable;
-        obj.useVertexColor = clipboard_.useVertexColor;
-        obj.diffuseColor   = clipboard_.diffuseColor;
-        obj.groupName      = clipboard_.groupName;
+        obj.type = clipboard_.type;
         std::string base = clipboard_.label;
         obj.label = base;
         int suffix = 2; bool clash;
@@ -202,15 +217,37 @@ private:
             for (auto& e : objects) if (e.label == obj.label) { clash = true; break; }
             if (clash) obj.label = base + " " + std::to_string(suffix++);
         } while (clash);
-        obj.rebuildTransform();
+        obj.pos          = clipboard_.pos;
+        obj.diffuseColor = clipboard_.diffuseColor;
+        if (clipboard_.type == SceneObject::Type::PointLight) {
+            obj.lightIntensity = clipboard_.lightIntensity;
+            obj.collidable     = false;
+        } else {
+            obj.meshPath   = clipboard_.meshPath;
+            obj.texPath    = clipboard_.texPath;
+            obj.mesh       = &meshCache.get((exeDir / obj.meshPath).string());
+            obj.tex        = &texCache.get((exeDir / obj.texPath).string());
+            obj.rot        = clipboard_.rot;
+            obj.scale      = clipboard_.scale;
+            obj.normalTexPath  = clipboard_.normalTexPath;
+            if (!obj.normalTexPath.empty())
+                obj.normalTex = &texCache.get((exeDir / obj.normalTexPath).string());
+            obj.texTile        = clipboard_.texTile;
+            obj.collidable     = clipboard_.collidable;
+            obj.useVertexColor = clipboard_.useVertexColor;
+            obj.groupName      = clipboard_.groupName;
+            obj.rebuildTransform();
+        }
         objects.push_back(std::move(obj));
     }
 
     struct Clipboard {
+        SceneObject::Type type = SceneObject::Type::Mesh;
         std::string meshPath, texPath, normalTexPath, label, groupName;
         glm::vec3   pos{}, rot{}, scale{1.0f};
         glm::vec3   diffuseColor{1.0f};
         float       texTile        = 1.0f;
+        float       lightIntensity = 1.0f;
         bool        collidable     = true;
         bool        useVertexColor = false;
     };

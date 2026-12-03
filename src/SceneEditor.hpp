@@ -225,86 +225,96 @@ private:
             }
 
             if (open) {
-                bool changed = false;
                 ImGui::Indent();
 
-                if (ImGui::TreeNode("Position")) {
-                    changed |= ImGui::DragFloat("X##pos", &obj.pos.x, 0.1f);
-                    changed |= ImGui::DragFloat("Y##pos", &obj.pos.y, 0.1f);
-                    changed |= ImGui::DragFloat("Z##pos", &obj.pos.z, 0.1f);
-                    ImGui::TreePop();
-                }
-                if (ImGui::TreeNode("Rotation")) {
-                    changed |= ImGui::DragFloat("X##rot", &obj.rot.x, 1.0f);
-                    changed |= ImGui::DragFloat("Y##rot", &obj.rot.y, 1.0f);
-                    changed |= ImGui::DragFloat("Z##rot", &obj.rot.z, 1.0f);
-                    ImGui::TreePop();
-                }
-                if (ImGui::TreeNode("Scale")) {
-                    changed |= ImGui::DragFloat("X##scl", &obj.scale.x, 0.01f, 0.01f, 100.0f);
-                    changed |= ImGui::DragFloat("Y##scl", &obj.scale.y, 0.01f, 0.01f, 100.0f);
-                    changed |= ImGui::DragFloat("Z##scl", &obj.scale.z, 0.01f, 0.01f, 100.0f);
-                    ImGui::TreePop();
-                }
-                if (ImGui::TreeNode("Texture")) {
-                    ImGui::Checkbox("Flat Color", &obj.useVertexColor);
-                    if (obj.useVertexColor) {
-                        ImGui::SameLine();
-                        ImGui::ColorEdit3("##diffuse", glm::value_ptr(obj.diffuseColor),
-                                          ImGuiColorEditFlags_NoInputs);
-                    }
-                    ImGui::DragFloat("Tile##tex", &obj.texTile, 0.1f, 0.01f, 64.0f);
-                    ImGui::Text("Color: %s", obj.texPath.empty() ? "(none)" : obj.texPath.c_str());
-                    ImGui::BeginChild("##texswap", ImVec2(0.0f, 80.0f), true);
-                    fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, obj.texPath,
-                        [&](const std::string& fname) {
-                            obj.texPath = fname;
-                            obj.tex = &texCache.get((exeDir / fname).string());
-                        });
-                    ImGui::EndChild();
-                    ImGui::Spacing();
-                    ImGui::Text("Normal Map: %s", obj.normalTexPath.empty() ? "(default)" : obj.normalTexPath.c_str());
-                    ImGui::BeginChild("##normswap", ImVec2(0.0f, 80.0f), true);
-                    if (ImGui::Selectable("(default)", obj.normalTexPath.empty()))
-                        { obj.normalTexPath.clear(); obj.normalTex = nullptr; }
-                    fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, obj.normalTexPath,
-                        [&](const std::string& fname) {
-                            obj.normalTexPath = fname;
-                            obj.normalTex = &texCache.get((exeDir / fname).string());
-                        });
-                    ImGui::EndChild();
-                    ImGui::TreePop();
-                }
-                ImGui::Checkbox("Collidable", &obj.collidable);
-
-                // Group assignment — Enter to commit, Esc to cancel, click-away commits.
-                ImGui::Text("Group:");
-                ImGui::SameLine();
-                if (groupEditIdx_ == i) {
-                    if (focusGroupEdit_) { ImGui::SetKeyboardFocusHere(); focusGroupEdit_ = false; }
-                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-                    bool entered     = ImGui::InputText("##grp", groupEditBuf_, sizeof(groupEditBuf_),
-                                                        ImGuiInputTextFlags_EnterReturnsTrue);
-                    bool deactivated = ImGui::IsItemDeactivated();
-                    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-                        groupEditIdx_ = -1;
-                    } else if (entered || deactivated) {
-                        obj.groupName = groupEditBuf_;
-                        groupEditIdx_ = -1;
-                    }
+                if (obj.type == SceneObject::Type::PointLight) {
+                    // ── Light properties ─────────────────────────────────────
+                    ImGui::DragFloat("X##pos", &obj.pos.x, 0.1f);
+                    ImGui::DragFloat("Y##pos", &obj.pos.y, 0.1f);
+                    ImGui::DragFloat("Z##pos", &obj.pos.z, 0.1f);
+                    ImGui::ColorEdit3("Color", glm::value_ptr(obj.diffuseColor));
+                    ImGui::DragFloat("Intensity", &obj.lightIntensity, 0.05f, 0.0f, 20.0f);
                 } else {
-                    ImGui::TextDisabled("%s", obj.groupName.empty() ? "(none)" : obj.groupName.c_str());
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton("Set##grp")) {
-                        groupEditIdx_ = i;
-                        strncpy(groupEditBuf_, obj.groupName.c_str(), sizeof(groupEditBuf_) - 1);
-                        groupEditBuf_[sizeof(groupEditBuf_) - 1] = '\0';
-                        focusGroupEdit_ = true;
+                    // ── Mesh properties ──────────────────────────────────────
+                    bool changed = false;
+                    if (ImGui::TreeNode("Position")) {
+                        changed |= ImGui::DragFloat("X##pos", &obj.pos.x, 0.1f);
+                        changed |= ImGui::DragFloat("Y##pos", &obj.pos.y, 0.1f);
+                        changed |= ImGui::DragFloat("Z##pos", &obj.pos.z, 0.1f);
+                        ImGui::TreePop();
                     }
+                    if (ImGui::TreeNode("Rotation")) {
+                        changed |= ImGui::DragFloat("X##rot", &obj.rot.x, 1.0f);
+                        changed |= ImGui::DragFloat("Y##rot", &obj.rot.y, 1.0f);
+                        changed |= ImGui::DragFloat("Z##rot", &obj.rot.z, 1.0f);
+                        ImGui::TreePop();
+                    }
+                    if (ImGui::TreeNode("Scale")) {
+                        changed |= ImGui::DragFloat("X##scl", &obj.scale.x, 0.01f, 0.01f, 100.0f);
+                        changed |= ImGui::DragFloat("Y##scl", &obj.scale.y, 0.01f, 0.01f, 100.0f);
+                        changed |= ImGui::DragFloat("Z##scl", &obj.scale.z, 0.01f, 0.01f, 100.0f);
+                        ImGui::TreePop();
+                    }
+                    if (ImGui::TreeNode("Texture")) {
+                        ImGui::Checkbox("Flat Color", &obj.useVertexColor);
+                        if (obj.useVertexColor) {
+                            ImGui::SameLine();
+                            ImGui::ColorEdit3("##diffuse", glm::value_ptr(obj.diffuseColor),
+                                              ImGuiColorEditFlags_NoInputs);
+                        }
+                        ImGui::DragFloat("Tile##tex", &obj.texTile, 0.1f, 0.01f, 64.0f);
+                        ImGui::Text("Color: %s", obj.texPath.empty() ? "(none)" : obj.texPath.c_str());
+                        ImGui::BeginChild("##texswap", ImVec2(0.0f, 80.0f), true);
+                        fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, obj.texPath,
+                            [&](const std::string& fname) {
+                                obj.texPath = fname;
+                                obj.tex = &texCache.get((exeDir / fname).string());
+                            });
+                        ImGui::EndChild();
+                        ImGui::Spacing();
+                        ImGui::Text("Normal Map: %s", obj.normalTexPath.empty() ? "(default)" : obj.normalTexPath.c_str());
+                        ImGui::BeginChild("##normswap", ImVec2(0.0f, 80.0f), true);
+                        if (ImGui::Selectable("(default)", obj.normalTexPath.empty()))
+                            { obj.normalTexPath.clear(); obj.normalTex = nullptr; }
+                        fileListItems(exeDir, {".jpg", ".jpeg", ".png"}, obj.normalTexPath,
+                            [&](const std::string& fname) {
+                                obj.normalTexPath = fname;
+                                obj.normalTex = &texCache.get((exeDir / fname).string());
+                            });
+                        ImGui::EndChild();
+                        ImGui::TreePop();
+                    }
+                    ImGui::Checkbox("Collidable", &obj.collidable);
+
+                    // Group assignment — Enter to commit, Esc to cancel, click-away commits.
+                    ImGui::Text("Group:");
+                    ImGui::SameLine();
+                    if (groupEditIdx_ == i) {
+                        if (focusGroupEdit_) { ImGui::SetKeyboardFocusHere(); focusGroupEdit_ = false; }
+                        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+                        bool entered     = ImGui::InputText("##grp", groupEditBuf_, sizeof(groupEditBuf_),
+                                                            ImGuiInputTextFlags_EnterReturnsTrue);
+                        bool deactivated = ImGui::IsItemDeactivated();
+                        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+                            groupEditIdx_ = -1;
+                        } else if (entered || deactivated) {
+                            obj.groupName = groupEditBuf_;
+                            groupEditIdx_ = -1;
+                        }
+                    } else {
+                        ImGui::TextDisabled("%s", obj.groupName.empty() ? "(none)" : obj.groupName.c_str());
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Set##grp")) {
+                            groupEditIdx_ = i;
+                            strncpy(groupEditBuf_, obj.groupName.c_str(), sizeof(groupEditBuf_) - 1);
+                            groupEditBuf_[sizeof(groupEditBuf_) - 1] = '\0';
+                            focusGroupEdit_ = true;
+                        }
+                    }
+                    if (changed) obj.rebuildTransform();
                 }
 
                 ImGui::Unindent();
-                if (changed) obj.rebuildTransform();
             }
         }
         ImGui::PopID();

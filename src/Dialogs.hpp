@@ -103,14 +103,16 @@ struct AddDialog {
     char fbxBuf[128]  = "";
     char texBuf[128]  = "";
     char labelBuf[64] = "";
+    bool wantOpen_    = false;
 
-    void open() { ImGui::OpenPopup("Add Object##dlg"); }
+    void open() { wantOpen_ = true; }
 
     void draw(MeshCache& meshCache, TextureCache& texCache,
               std::vector<SceneObject>& objects,
               std::vector<SceneObject>& undoObjects, bool& hasUndo,
               glm::vec3 playerPos, const std::filesystem::path& exeDir)
     {
+        if (wantOpen_) { ImGui::OpenPopup("Add Object##dlg"); wantOpen_ = false; }
         if (!ImGui::BeginPopupModal("Add Object##dlg", nullptr,
                                     ImGuiWindowFlags_AlwaysAutoResize)) return;
         ImGui::Text("Select Mesh:");
@@ -182,15 +184,17 @@ struct AddDialog {
 };
 
 struct SpawnDialog {
-    glm::vec3 editPos = {};
+    glm::vec3 editPos   = {};
+    bool      wantOpen_ = false;
 
     void open(glm::vec3 current) {
-        editPos = current;
-        ImGui::OpenPopup("Set Spawn##dlg");
+        editPos   = current;
+        wantOpen_ = true;
     }
 
     // Returns true if the user confirmed a new spawn position.
     bool draw(glm::vec3& spawnPos, glm::vec3 playerPos) {
+        if (wantOpen_) { ImGui::OpenPopup("Set Spawn##dlg"); wantOpen_ = false; }
         if (!ImGui::BeginPopupModal("Set Spawn##dlg", nullptr,
                                     ImGuiWindowFlags_AlwaysAutoResize)) return false;
         ImGui::Text("Spawn position:");

@@ -260,15 +260,30 @@ int main() {
         rd.bindShader(shader);
         rd.setMat4("u_Projection", proj);
         rd.setMat4("u_View", view);
-        rd.setVec3("u_LightPos", eye);
-        rd.setFloat("u_LightStrength", 1.0f);
         rd.setInt("u_UseAffine",    state.useAffineMapping ? 1 : 0);
         rd.setInt("u_UseNormalMap", state.useNormalMap    ? 1 : 0);
+
+        // ── Collect lights — player headlight always index 0 ─────────────────
+        std::vector<glm::vec3> lightPos, lightCol;
+        lightPos.push_back(eye);
+        lightCol.push_back(glm::vec3(1.0f));
+        for (auto& obj : objects) {
+            if (obj.type == SceneObject::Type::PointLight && lightPos.size() < 16) {
+                lightPos.push_back(obj.pos);
+                lightCol.push_back(obj.diffuseColor * obj.lightIntensity);
+            }
+        }
+        int lightCount = (int)lightPos.size();
+        rd.setInt("u_LightCount", lightCount);
+        rd.setVec3Array("u_LightPos",   lightPos.data(), lightCount);
+        rd.setVec3Array("u_LightColor", lightCol.data(), lightCount);
+
         // ── Instanced rendering ───────────────────────────────────────────────
-        // Collect everything to draw (platform + scene objects).
+        // Collect mesh objects only (platform + non-light scene objects).
         std::vector<const SceneObject*> drawList;
         drawList.push_back(&platform);
-        for (auto& obj : objects) drawList.push_back(&obj);
+        for (auto& obj : objects)
+            if (obj.type == SceneObject::Type::Mesh) drawList.push_back(&obj);
 
         // Group by (mesh, colorTex, normalTex) — same triple → one draw call.
         using GroupKey = std::tuple<const Mesh*, const Texture*, const Texture*>;

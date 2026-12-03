@@ -8,6 +8,9 @@
 #include "Texture.hpp"
 
 struct SceneObject {
+    enum class Type { Mesh, PointLight };
+
+    Type           type      = Type::Mesh;
     std::string    label;
     std::string    meshPath;           // basename relative to exe, e.g. "ramp1.fbx"
     std::string    texPath;            // basename relative to exe, e.g. "bricks_color.jpg"
@@ -19,8 +22,9 @@ struct SceneObject {
     glm::vec3   pos      = glm::vec3(0.0f);
     glm::vec3   rot      = glm::vec3(0.0f); // Euler degrees, YXZ order
     glm::vec3   scale    = glm::vec3(1.0f);
-    glm::vec3   diffuseColor  = glm::vec3(1.0f); // flat-color override (useVertexColor = true)
+    glm::vec3   diffuseColor  = glm::vec3(1.0f); // flat-color override or light color
     float       texTile       = 1.0f;
+    float       lightIntensity = 1.0f;           // PointLight only
     bool        collidable    = true;
     bool        useVertexColor = false;          // skip texture, use diffuseColor instead
     glm::mat4   transform     = glm::mat4(1.0f);

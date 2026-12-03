@@ -37,6 +37,15 @@ inline bool save(const std::string& filePath,
 
     auto writeObj = [&](const SceneObject& obj, bool isPlatform) {
         f << (isPlatform ? "[platform]\n" : "[object]\n");
+        if (obj.type == SceneObject::Type::PointLight) {
+            f << "type=light\n";
+            f << "label="     << obj.label << '\n';
+            f << "pos="       << obj.pos.x << ' ' << obj.pos.y << ' ' << obj.pos.z << '\n';
+            f << "diffuse="   << obj.diffuseColor.r << ' ' << obj.diffuseColor.g << ' ' << obj.diffuseColor.b << '\n';
+            f << "intensity=" << obj.lightIntensity << '\n';
+            f << '\n';
+            return;
+        }
         f << "label=" << obj.label << '\n';
         f << "mesh="  << obj.meshPath << '\n';
         f << "tex="   << obj.texPath  << '\n';
@@ -77,17 +86,30 @@ inline bool load(const std::string& filePath,
         std::string label, meshPath, texPath, normalTexPath, groupName;
         glm::vec3 pos{0.0f}, rot{0.0f}, scale{1.0f};
         glm::vec3 diffuseColor{1.0f};
-        float tile = 1.0f;
+        float tile      = 1.0f;
+        float intensity = 1.0f;
         bool collidable    = true;
         bool useVertexColor = false;
+        bool isLight    = false;
         bool active     = false;
         bool isPlatform = false;
     } cur;
 
     auto flush = [&]() {
-        if (!cur.active || cur.meshPath.empty()) return;
+        if (!cur.active) return;
         SceneObject obj;
-        obj.label    = cur.label;
+        obj.label = cur.label;
+        if (cur.isLight) {
+            obj.type           = SceneObject::Type::PointLight;
+            obj.pos            = cur.pos;
+            obj.diffuseColor   = cur.diffuseColor;
+            obj.lightIntensity = cur.intensity;
+            obj.collidable     = false;
+            if (!cur.isPlatform) objects.push_back(std::move(obj));
+            cur = {};
+            return;
+        }
+        if (cur.meshPath.empty()) { cur = {}; return; }
         obj.meshPath = cur.meshPath;
         obj.texPath  = cur.texPath;
         obj.mesh     = &meshCache.get(resolve(cur.meshPath));
@@ -133,9 +155,11 @@ inline bool load(const std::string& filePath,
         std::string val = line.substr(eq + 1);
 
         if      (key == "label") { cur.label    = val; }
+        else if (key == "type")  { cur.isLight  = (val == "light"); }
         else if (key == "mesh")  { cur.meshPath = val; }
         else if (key == "tex")   { cur.texPath  = val; }
         else if (key == "tile")  { cur.tile = std::stof(val); }
+        else if (key == "intensity") { cur.intensity = std::stof(val); }
         else if (key == "pos")   { std::istringstream ss(val); ss >> cur.pos.x   >> cur.pos.y   >> cur.pos.z;   }
         else if (key == "rot")   { std::istringstream ss(val); ss >> cur.rot.x   >> cur.rot.y   >> cur.rot.z;   }
         else if (key == "scale")     { std::istringstream ss(val); ss >> cur.scale.x >> cur.scale.y >> cur.scale.z; }

@@ -26,7 +26,8 @@ src/
   SceneObject.hpp   # SceneObject: meshPath/texPath/normalTexPath + non-owning Mesh*/Texture* + TRS + diffuseColor/useVertexColor + groupName; rebuildTransform(), worldAABB()
   SceneEditor.hpp   # SceneEditor: draw(platform, objects, texCache, exeDir); per-object collapsing UI with rename, flat color, texture/normal swap, group, collidable, undo, delete
   Dialogs.hpp       # SaveDialog, LoadDialog, AddDialog, SpawnDialog — each owns state + open()/draw()
-  SceneUI.hpp       # SceneUI: main menu bar (File/Edit/View) + FPS overlay + Scene window; ~228 lines
+  SceneUI.hpp       # SceneUI: main menu bar (File/Edit/Add/View) + FPS overlay + Scene window; ~268 lines
+  EditorWidgets.hpp # fileListItems(): shared ImGui file picker (Selectable per file matching extensions)
   SceneSerializer.hpp # SceneSerializer: save/load vector<SceneObject> to/from INI-style scene.txt
   stb_image.cpp     # STB_IMAGE_IMPLEMENTATION translation unit
 shaders/
@@ -44,6 +45,7 @@ assets/
       Bricks076A_1K-JPG_Roughness.jpg
     texture.png       # Generic texture at assets root (unused in code)
     Sample 1-5/       # Sample scene FBX files (one per subfolder)
+modular_terrain_collection/  # 100+ beach/cave terrain OBJs + MTLs (flat Kd colors); untracked
 CMakeLists.txt
 toolchain-mingw.cmake
 ```
@@ -92,6 +94,7 @@ toolchain-mingw.cmake
 ### SceneObject
 - Non-owning `Mesh*` (into `MeshCache`) and non-owning `const Texture*` (into `TextureCache`). Also stores `meshPath` and `texPath` (basenames relative to exe) for serialization.
 - Fields: `pos`, `rot` (Euler degrees), `scale`, composed `glm::mat4 transform`, `texTile`, `collidable`, `groupName`.
+- `type` (`Type::Mesh` / `Type::PointLight`) + `lightIntensity` (PointLight only; light color reuses `diffuseColor`).
 - Flat color: `diffuseColor` (vec3, default white) + `useVertexColor` (bool, default false). When true, the fragment shader skips the texture sample and uses `diffuseColor` directly. Auto-initialized from `mesh->defaultDiffuse` in AddDialog.
 - Per-object normal map: `normalTexPath` (basename, empty = use scene default) + non-owning `const Texture* normalTex` (nullptr = use scene default).
 - `rebuildTransform()` composes translate → rotateY → rotateX → rotateZ → scale.
@@ -112,24 +115,26 @@ toolchain-mingw.cmake
 - **Delete**: `-` SmallButton triggers a `BeginPopupModal` confirm; adjusts `selectedIdx_`, `editingLabelIdx_`, `groupEditIdx_` after erase.
 
 ### Dialogs
-- All dialog structs live in `Dialogs.hpp`. Convention: `void open(...)` pre-fills state + calls `ImGui::OpenPopup`, `draw()` returns `bool` true on confirm (SpawnDialog) or void (others).
+- All dialog structs live in `Dialogs.hpp`. Convention: `void open(...)` sets a deferred `wantOpen_` flag; `draw()` calls `ImGui::OpenPopup` when the flag is set (so `open()` is safe to call from any ID-stack scope, e.g. the main menu bar) and returns `bool` true on confirm (SpawnDialog) or void (others). All four dialogs use this same deferred pattern.
 - `SaveDialog` — filename input, saves via `SceneSerializer::save`.
 - `LoadDialog` — scrollable `.txt` picker + filename input, loads via `SceneSerializer::load`, stores `error` string for caller to display.
 - `AddDialog` — mesh picker (`.fbx`/`.obj`), texture picker (`.jpg`/`.jpeg`/`.png`; defaults to `bricks_color.jpg`), label input (auto-filled from mesh stem). On add: auto-numbers duplicate labels, sets `obj.diffuseColor = obj.mesh->defaultDiffuse`, spawns at `playerPos` with `rot=(90,0,0)`, saves undo snapshot.
 - `SpawnDialog` — DragFloat XYZ + "Use Player Position" shortcut; returns true on confirm.
 
 ### SceneUI
-- Header-only class (`SceneUI.hpp`, ~228 lines) that orchestrates the full ImGui UI.
+- Header-only class (`SceneUI.hpp`, ~268 lines) that orchestrates the full ImGui UI.
 - Owns: `SceneEditor editor_`, `SpawnDialog spawn_`, `SaveDialog save_`, `LoadDialog load_`, `AddDialog add_`, `ImGuiStyle defaultStyle_`, `scaleIdx_`, `showFps_`, `Clipboard clipboard_`, `bool clipboardValid_`.
 - Public: `glm::vec3 pendingSpawn`; `bool hasPendingSpawn` — set by LoadDialog and SpawnDialog; read+cleared by `main.cpp` each frame.
 - `init(const ImGuiStyle&)` — call once after `ImGui::CreateContext()`.
 - `draw(cursorLocked, useAffineMapping&, useNormalMap&, noclip&, exeDir, meshCache, texCache, platform, objects, playerPos, spawnPos&)` — early-return if cursor locked.
 - **Main menu bar** (always drawn when unlocked):
   - **File**: New Scene (clears objects, saves undo), Save Scene, Load Scene.
-  - **Edit**: Undo (Ctrl+Z), Copy (Ctrl+C), Paste (Ctrl+V) with enabled state tied to selection/clipboard.
+  - **Edit**: Undo (Ctrl+Z), Copy (Ctrl+C), Paste (Ctrl+V) with enabled state tied to selection/clipboard; Set Spawn Point… (opens SpawnDialog).
+  - **Add**: Object… (opens AddDialog), Point Light (calls `addLight()` helper — spawns a light at the player with a unique label + undo snapshot).
   - **View**: FPS Counter toggle, Retro Texture Warp, Normal Mapping, Noclip, UI Scale submenu (Small/Medium/Large).
+- All scene-authoring triggers live in the menu bar; the Scene window is now a pure inspector.
 - **FPS overlay** — frameless semi-transparent window pinned below menu bar; toggled via View menu.
-- **Scene window** — `AlwaysAutoResize`; contains load error text, Save/Load buttons (via dialogs), Set Spawn + Add Object buttons, then `SceneEditor`.
+- **Scene window** — `AlwaysAutoResize`; contains load error text, the four dialog `draw()` bodies (Save/Load/Add/Spawn popups — invoked every frame so their modals can render), then `SceneEditor`.
 - **Copy/paste**: `Clipboard` struct holds `meshPath`, `texPath`, `label`, `groupName`, `pos`, `rot`, `scale`, `diffuseColor`, `texTile`, `collidable`, `useVertexColor`. Ctrl+C/V/Z handled via both menu items and keyboard shortcuts (guarded by `!io.WantTextInput`).
 
 ### SceneSerializer
@@ -159,7 +164,9 @@ toolchain-mingw.cmake
 - **Noclip** (`bool noclip` param): skips all collision/gravity/jump. WASD moves horizontally, E ascends, Q descends. `verticalVelocity` zeroed each frame. Toggled via View menu; stored in `AppState::noclip`.
 
 ### Lighting
-- Point light at `player.eyePosition()` each frame via `u_LightPos` uniform.
+- Up to 16 point lights (`MAX_LIGHTS` in `default.frag`). Index 0 is always the player headlight at `player.eyePosition()` (white). Remaining slots are filled each frame from `objects` with `type == PointLight`.
+- Uploaded as `u_LightCount`, `u_LightPos[16]`, `u_LightColor[16]` (pre-multiplied `diffuseColor * lightIntensity`) via `RenderDevice::setVec3Array`.
+- Per-light diffuse with attenuation `1 / (1 + 0.14d + 0.07d²)`, summed, plus `0.15 * baseColor` ambient.
 - Fragment normal uses interpolated `vNormal` (computed in vertex shader as `i_NormalMat * aNormal`). The normal matrix is computed CPU-side once per object as `mat3(transpose(inverse(transform)))` and uploaded as a per-instance vertex attrib.
 - Normal orientation: `geomN = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0)` — corrects for FBX winding without backface culling.
 
@@ -222,14 +229,14 @@ toolchain-mingw.cmake
 ### ImGui UI layout (Tab to unlock cursor)
 - **Main menu bar** — always visible when cursor unlocked:
   - **File**: New Scene, Save Scene, Load Scene
-  - **Edit**: Undo (Ctrl+Z), Copy (Ctrl+C), Paste (Ctrl+V)
+  - **Edit**: Undo (Ctrl+Z), Copy (Ctrl+C), Paste (Ctrl+V), Set Spawn Point…
+  - **Add**: Object…, Point Light
   - **View**: FPS Counter, Retro Texture Warp, Normal Mapping, Noclip (Q/E up/down), UI Scale (Small/Medium/Large)
 - **FPS overlay** — frameless semi-transparent window pinned below menu bar; toggled via View menu.
 - **Scene window** — `AlwaysAutoResize`; sections top-to-bottom:
   1. Red error text if last load failed
-  2. Save Scene / Load Scene buttons (open their respective dialogs)
-  3. Set Spawn button + Add Object button (side by side)
-  4. Separator → `SceneEditor` (platform + per-object collapsing headers)
+  2. The four dialog `draw()` bodies (Save/Load/Add/Spawn — no visible widgets until their popup opens)
+  3. `SceneEditor` (platform + per-object collapsing headers)
 - **Save dialog** (`BeginPopupModal`) — filename input (no `.txt`), preview line, Save/Cancel.
 - **Load dialog** — scrollable `.txt` list + filename input, Load/Cancel. On load failure: file-not-found or list of meshes with `vao == 0`.
 - **Add Object dialog** — scrollable mesh picker (`.fbx`/`.obj`) + scrollable texture picker + label input. Add disabled until mesh selected. New object: `rot=(90,0,0)`, `scale=(1,1,1)`, diffuse auto-loaded from MTL.
@@ -255,6 +262,7 @@ toolchain-mingw.cmake
 - ~~**Vertex color / MTL diffuse fallback**~~: `useVertexColor` + `diffuseColor` on `SceneObject`; `Mesh::defaultDiffuse` from `AI_MATKEY_COLOR_DIFFUSE`; "Flat Color" checkbox + color picker in editor; serialized as `flatColor`/`diffuse` in scene files.
 - ~~**Per-object normal maps**~~: `normalTexPath`/`normalTex` on `SceneObject`; selectable per-object in editor; normal map is part of the instanced group key; falls back to scene default.
 - ~~**Main menu bar**~~: File/Edit/View menus replacing in-window buttons and checkboxes; keyboard shortcuts (Ctrl+C/V/Z) wired through both menu items and direct key handling.
+- ~~**N point lights**~~: `SceneObject::Type` enum (`Mesh`, `PointLight`). Lights live in `objects` vector alongside meshes. Player headlight is always index 0; scene lights collected each frame and uploaded as `u_LightPos[16]` / `u_LightColor[16]` (pre-multiplied `color * intensity`) uniform arrays. Fragment shader loops over `u_LightCount`. Editor shows position/color/intensity UI for lights. Serialized as `type=light` sections (no mesh/tex fields). Added via **Add → Point Light** (`SceneUI::addLight()`). Lights excluded from instanced draw list and don't collide.
 
 ## Asset library (assets/Pieces/)
 Binary FBX files (`Kaydara FBX Binary`). 79 pieces total:

@@ -44,7 +44,11 @@ if(NOT glad_POPULATED)
     set(GLAD_PROFILE   "core"  CACHE STRING "" FORCE)
     set(GLAD_API       "gl=3.3" CACHE STRING "" FORCE)
     set(GLAD_GENERATOR "c"     CACHE STRING "" FORCE)
+    # glad's own CMakeLists.txt declares a cmake_minimum_required older than
+    # CMake 4.x supports; relax the policy floor just for this subdirectory.
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
     add_subdirectory(${glad_SOURCE_DIR} ${glad_BINARY_DIR})
+    unset(CMAKE_POLICY_VERSION_MINIMUM)
 endif()
 
 # ── Assimp ────────────────────────────────────────────────────────────────────

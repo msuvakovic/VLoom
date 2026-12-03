@@ -54,11 +54,12 @@ public:
     }
 
     // Uniform setters — forward to the currently bound shader.
-    void setInt  (const char* name, int v)              { glUniform1i (loc(name), v); }
-    void setFloat(const char* name, float v)            { glUniform1f (loc(name), v); }
-    void setVec3 (const char* name, const glm::vec3& v) { glUniform3fv(loc(name), 1, glm::value_ptr(v)); }
-    void setMat3 (const char* name, const glm::mat3& m) { glUniformMatrix3fv(loc(name), 1, GL_FALSE, glm::value_ptr(m)); }
-    void setMat4 (const char* name, const glm::mat4& m) { glUniformMatrix4fv(loc(name), 1, GL_FALSE, glm::value_ptr(m)); }
+    void setInt      (const char* name, int v)                          { glUniform1i (loc(name), v); }
+    void setFloat    (const char* name, float v)                        { glUniform1f (loc(name), v); }
+    void setVec3     (const char* name, const glm::vec3& v)             { glUniform3fv(loc(name), 1,     glm::value_ptr(v)); }
+    void setVec3Array(const char* name, const glm::vec3* v, int count)  { glUniform3fv(loc(name), count, glm::value_ptr(v[0])); }
+    void setMat3     (const char* name, const glm::mat3& m)             { glUniformMatrix3fv(loc(name), 1, GL_FALSE, glm::value_ptr(m)); }
+    void setMat4     (const char* name, const glm::mat4& m)             { glUniformMatrix4fv(loc(name), 1, GL_FALSE, glm::value_ptr(m)); }
 
     void drawMesh(const Mesh& mesh) { mesh.draw(); }
 

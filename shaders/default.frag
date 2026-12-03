@@ -11,10 +11,12 @@ noperspective in vec2 vUV_Affine;
 out vec4 FragColor;
 uniform sampler2D uTex;
 uniform sampler2D uNormalMap;
-uniform vec3  u_LightPos;
-uniform float u_LightStrength;
-uniform int   u_UseAffine;
-uniform int   u_UseNormalMap;
+#define MAX_LIGHTS 16
+uniform int  u_LightCount;
+uniform vec3 u_LightPos[MAX_LIGHTS];
+uniform vec3 u_LightColor[MAX_LIGHTS];  // pre-multiplied color * intensity
+uniform int  u_UseAffine;
+uniform int  u_UseNormalMap;
 void main() {
     // gl_FrontFacing flips vNormal on back faces so it always points outward,
     // regardless of winding order in the imported FBX assets.
@@ -69,13 +71,15 @@ void main() {
 
     vec3 baseColor = (vUseVertexColor > 0.5) ? vDiffuseColor : texColor.rgb;
 
-    vec3  lightDir    = normalize(u_LightPos - vFragPos);
-    float dist        = length(u_LightPos - vFragPos);
-    float attenuation = 1.0 / (1.0 + 0.14 * dist + 0.07 * dist * dist);
-    float diff        = max(dot(N, lightDir), 0.0);
+    vec3 totalDiffuse = vec3(0.0);
+    for (int i = 0; i < u_LightCount; i++) {
+        vec3  L     = normalize(u_LightPos[i] - vFragPos);
+        float dist  = length(u_LightPos[i] - vFragPos);
+        float atten = 1.0 / (1.0 + 0.14 * dist + 0.07 * dist * dist);
+        float diff  = max(dot(N, L), 0.0);
+        totalDiffuse += baseColor * diff * atten * u_LightColor[i];
+    }
 
-    vec3 ambient  = baseColor * 0.15;
-    vec3 diffuse  = baseColor * diff * attenuation * u_LightStrength;
-
-    FragColor = vec4(clamp(ambient + diffuse, 0.0, 1.0), 1.0);
+    vec3 ambient = baseColor * 0.15;
+    FragColor = vec4(clamp(ambient + totalDiffuse, 0.0, 1.0), 1.0);
 }
